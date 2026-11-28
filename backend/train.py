@@ -34,7 +34,7 @@ ARTIFACT_DIR = Path(__file__).parent / "artifacts"
 
 
 def load_data(csv_path):
-    df = pd.read_csv(csv_path)
+    df = pd.read_csv(csv_path).drop(columns=["record_id"], errors="ignore")
     df = clean_categories(df)
 
     # sanity check: our feature builder should reproduce the engineered columns

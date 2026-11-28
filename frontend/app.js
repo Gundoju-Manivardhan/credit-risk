@@ -102,7 +102,12 @@ async function apiPost(path, body, headers = {}) {
     body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.detail || `${path} failed (${res.status})`);
+  if (!res.ok) {
+    const msg = Array.isArray(data.detail)
+      ? data.detail.map((d) => d.msg || JSON.stringify(d)).join("; ")
+      : (data.detail || `${path} failed (${res.status})`);
+    throw new Error(msg);
+  }
   return data;
 }
 
@@ -241,6 +246,12 @@ function renderDashboard() {
   document.getElementById("dash-default-rate").textContent = `${highC} high · ${medC} med · ${lowC} low`;
   document.getElementById("dash-mix-label").textContent = `${total} Applicants`;
   document.getElementById("notif-count").textContent = String(highApps.length);
+  const actionSummaryEl = document.getElementById("dash-action-summary");
+  if (actionSummaryEl) {
+    actionSummaryEl.textContent = highApps.length
+      ? `${highApps.length} High-Risk account${highApps.length === 1 ? "" : "s"} (${fmtINR(exposureRisk)} due) require immediate review`
+      : "No High-Risk accounts pending immediate review";
+  }
 
   // Employer Analytics Strip
   const avgUtil = total
@@ -604,11 +615,29 @@ function renderSingleApplicant(app, reasons = []) {
 const PAY_KEYS = ["PAY_0", "PAY_2", "PAY_3", "PAY_4", "PAY_5", "PAY_6"];
 
 function populateRaw23AndRender46(app) {
-  document.getElementById("in-LIMIT_BAL").value = app.limit_bal || 50000;
-  document.getElementById("in-SEX").value = app.sex || 2;
-  document.getElementById("in-EDUCATION").value = app.education || 2;
-  document.getElementById("in-MARRIAGE").value = app.marriage || 1;
+  const limit = Math.max(1, Number(app.limit_bal || 50000));
+  const bills = app.bills.map(Number);
+  const pays = app.payments.map(Number);
+  const statuses = app.pay_statuses.map(Number);
+  const avg6 = (arr) => (arr.length ? arr.reduce((s, x) => s + Number(x || 0), 0) / arr.length : 0);
+
+  let streak = 0;
+  for (const s of statuses) { if (s > 0) streak++; else break; }
+
+  document.getElementById("in-LIMIT_BAL").value = limit;
   document.getElementById("in-AGE").value = app.age || 30;
+  document.getElementById("in-MARRIAGE").value = String(app.marriage || 1);
+  document.getElementById("in-SEX").value = String(app.sex || 2);
+  document.getElementById("in-EDUCATION").value = String(app.education || 2);
+  const emailInput = document.getElementById("in-EMAIL");
+  if (emailInput) emailInput.value = app.email || "";
+
+  document.getElementById("in-UTIL_LATEST").value = ((bills[0] || 0) / limit).toFixed(2);
+  document.getElementById("in-UTIL_MEAN_6M").value = (avg6(bills) / limit).toFixed(2);
+  document.getElementById("in-RECENT_LATE_3M").value = statuses.slice(0, 3).filter((s) => s > 0).length;
+  document.getElementById("in-SEVERE_LATE_6M").value = statuses.filter((s) => s >= 2).length;
+  document.getElementById("in-ACTIVE_PAY_6M").value = pays.filter((p) => p > 0).length;
+  document.getElementById("in-CONSEC_LATE").value = streak;
 
   const tbody = document.getElementById("raw-months-inputs");
   if (tbody) {
@@ -626,19 +655,119 @@ function populateRaw23AndRender46(app) {
 }
 
 function readRaw23FromForm() {
-  const numVal = (id) => Number(document.getElementById(id)?.value || 0);
-  const raw = {
-    LIMIT_BAL: numVal("in-LIMIT_BAL") || 50000,
-    SEX: numVal("in-SEX") || 2,
-    EDUCATION: numVal("in-EDUCATION") || 2,
-    MARRIAGE: numVal("in-MARRIAGE") || 1,
-    AGE: numVal("in-AGE") || 30,
+  const rawStr = (id) => (document.getElementById(id)?.value ?? "").trim();
+  const numStrict = (id, label) => {
+    const s = rawStr(id);
+    if (s === "" || Number.isNaN(Number(s))) {
+      throw new Error(`Wrong input: ${label} must be a valid number.`);
+    }
+    return Number(s);
   };
-  PAY_KEYS.forEach((k, i) => {
-    raw[k] = numVal(`in-${k}`);
-    raw[`BILL_AMT${i + 1}`] = numVal(`in-BILL_AMT${i + 1}`);
-    raw[`PAY_AMT${i + 1}`] = numVal(`in-PAY_AMT${i + 1}`);
-  });
+
+  const formEmail = rawStr("in-EMAIL");
+  if (formEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formEmail)) {
+    throw new Error("Wrong input: Please enter a valid email address.");
+  }
+
+  const advOpen = !document.getElementById("advanced-23-wrap")?.classList.contains("hidden");
+  const limit = numStrict("in-LIMIT_BAL", "Credit Limit");
+  if (limit < 1000) throw new Error("Wrong input: Credit Limit must be at least ₹ 1,000.");
+
+  const age = numStrict("in-AGE", "Age");
+  if (!Number.isInteger(age) || age < 18 || age > 100) {
+    throw new Error("Wrong input: Age must be a whole number between 18 and 100.");
+  }
+
+  const marriage = numStrict("in-MARRIAGE", "Marital Status");
+  if (![1, 2, 3].includes(marriage)) {
+    throw new Error("Wrong input: Marital Status must be 1, 2, or 3.");
+  }
+
+  const sex = numStrict("in-SEX", "Gender");
+  const education = numStrict("in-EDUCATION", "Education");
+  if (![1, 2].includes(sex)) throw new Error("Wrong input: Gender must be 1 or 2.");
+  if (![1, 2, 3, 4].includes(education)) throw new Error("Wrong input: Education must be between 1 and 4.");
+
+  const raw = {
+    LIMIT_BAL: limit,
+    SEX: sex,
+    EDUCATION: education,
+    MARRIAGE: marriage,
+    AGE: age,
+  };
+  if (advOpen) {
+    PAY_KEYS.forEach((k, i) => {
+      const pay = numStrict(`in-${k}`, k);
+      if (pay < -2 || pay > 8) throw new Error(`Wrong input: ${k} must be between -2 and 8.`);
+      const bill = numStrict(`in-BILL_AMT${i + 1}`, `BILL_AMT${i + 1}`);
+      const pamt = numStrict(`in-PAY_AMT${i + 1}`, `PAY_AMT${i + 1}`);
+      if (pamt < 0) throw new Error(`Wrong input: PAY_AMT${i + 1} cannot be negative.`);
+      raw[k] = pay;
+      raw[`BILL_AMT${i + 1}`] = bill;
+      raw[`PAY_AMT${i + 1}`] = pamt;
+    });
+  } else {
+    const rawUtilLatest = numStrict("in-UTIL_LATEST", "Current Credit Usage");
+    const rawUtilMean = numStrict("in-UTIL_MEAN_6M", "6-Month Avg. Credit Usage");
+    if (rawUtilLatest < 0 || rawUtilLatest > 500) {
+      throw new Error("Wrong input: Current Credit Usage must be between 0 and 500 (0–500%).");
+    }
+    if (rawUtilMean < 0 || rawUtilMean > 500) {
+      throw new Error("Wrong input: 6-Month Avg. Credit Usage must be between 0 and 500 (0–500%).");
+    }
+
+    const recentLate3 = numStrict("in-RECENT_LATE_3M", "Late Months (Last 3M)");
+    if (!Number.isInteger(recentLate3) || recentLate3 < 0 || recentLate3 > 3) {
+      throw new Error("Wrong input: Late Months (Last 3 Months) must be 0, 1, 2, or 3.");
+    }
+
+    const severeLate6 = numStrict("in-SEVERE_LATE_6M", "Severe Delays (6M)");
+    if (!Number.isInteger(severeLate6) || severeLate6 < 0 || severeLate6 > 6) {
+      throw new Error("Wrong input: Severe Delays (6M) must be between 0 and 6.");
+    }
+
+    const activePay6 = numStrict("in-ACTIVE_PAY_6M", "Months With Payment (6M)");
+    if (!Number.isInteger(activePay6) || activePay6 < 0 || activePay6 > 6) {
+      throw new Error("Wrong input: Months With Payment (6M) must be between 0 and 6.");
+    }
+
+    const consecLate = numStrict("in-CONSEC_LATE", "Consecutive Late Months");
+    if (!Number.isInteger(consecLate) || consecLate < 0 || consecLate > 6) {
+      throw new Error("Wrong input: Consecutive Late Months must be between 0 and 6.");
+    }
+    if (consecLate > 0 && recentLate3 === 0) {
+      throw new Error("Wrong input: Consecutive Late Months cannot be > 0 when Late Months (Last 3M) is 0.");
+    }
+
+    const normUtil = (v) => (v > 2 ? v / 100 : v);
+    const utilLatest = normUtil(rawUtilLatest);
+    const utilMean = normUtil(rawUtilMean);
+
+    const billLatest = Math.round(limit * utilLatest);
+    const billPrev = Math.max(0, Math.round(limit * ((6 * utilMean - utilLatest) / 5)));
+
+    // Build 6-month PAY_0..PAY_6 consistent with consecutive streak, 3m late, and 6m severe late
+    const statuses = [0, 0, 0, 0, 0, 0];
+    for (let i = 0; i < consecLate; i++) statuses[i] = 1;
+    let remaining3m = Math.max(0, recentLate3 - Math.min(3, consecLate));
+    for (let i = 0; i < 3 && remaining3m > 0; i++) {
+      if (statuses[i] === 0) { statuses[i] = 1; remaining3m--; }
+    }
+    let remainingSevere = severeLate6;
+    for (let i = 0; i < 6 && remainingSevere > 0; i++) {
+      if (statuses[i] > 0 || i >= 3) { statuses[i] = 2; remainingSevere--; }
+    }
+    if (consecLate === 0 && recentLate3 === 0 && severeLate6 === 0 && activePay6 === 6) {
+      for (let i = 0; i < 6; i++) statuses[i] = -1;
+    }
+
+    PAY_KEYS.forEach((k, i) => {
+      const bill = i === 0 ? billLatest : billPrev;
+      raw[k] = statuses[i];
+      raw[`BILL_AMT${i + 1}`] = bill;
+      raw[`PAY_AMT${i + 1}`] = i < activePay6 ? Math.max(500, Math.round(bill * 0.2)) : 0;
+    });
+  }
   return raw;
 }
 
@@ -705,7 +834,10 @@ function render46Features(app) {
     ["credit_headroom", fmtINR(Math.max(0, limit - Math.max(0, bills[0] || 0)))],
   ];
 
-  grid.innerHTML = pairs.map(([k, v]) => `<div class="feat-chip"><span>${esc(k)}</span><strong>${esc(v)}</strong></div>`).join("");
+  grid.innerHTML = pairs.map(([k, v], idx) => {
+    const catClass = idx < 23 ? "feat-raw" : idx < 43 ? "feat-eng" : "feat-ratio";
+    return `<div class="feat-chip ${catClass}"><span>${esc(k)}</span><strong>${esc(v)}</strong></div>`;
+  }).join("");
 }
 
 // ---------- Bulk Processing ----------
@@ -1258,6 +1390,23 @@ async function init() {
   empPill.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); switchView("settings"); } });
   document.getElementById("notif-btn").addEventListener("click", () => switchView("emails"));
 
+  const dashOpenHighRiskBtn = document.getElementById("dash-open-highrisk-btn");
+  if (dashOpenHighRiskBtn) {
+    dashOpenHighRiskBtn.addEventListener("click", () => {
+      state.bulkTab = "default";
+      state.bulkPage = 1;
+      document.querySelectorAll("[data-bulk-tab]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.bulkTab === "default");
+      });
+      renderBulkView();
+      switchView("bulk");
+    });
+  }
+  const dashSendNoticesBtn = document.getElementById("dash-send-notices-btn");
+  if (dashSendNoticesBtn) {
+    dashSendNoticesBtn.addEventListener("click", () => switchView("emails"));
+  }
+
   document.getElementById("logout-btn").addEventListener("click", () => {
     state.employeeKey = "";
     sessionStorage.removeItem("abhaya_emp_key");
@@ -1309,7 +1458,7 @@ async function init() {
   document.getElementById("single-id-input").addEventListener("keydown", (e) => {
     if (e.key === "Enter") loadSingleById(e.target.value);
   });
-  document.getElementById("single-send-email-btn").addEventListener("click", async () => {
+  const sendSingleApplicantEmail = async () => {
     const typedEmail = document.getElementById("single-id-input").value.trim();
     const app = state.currentSingleApp || { customer_name: "Applicant", application_id: "APP-SINGLE", risk_classification: "MEDIUM" };
     const recipient = (typedEmail.includes("@") ? typedEmail : app.email) || "";
@@ -1339,7 +1488,10 @@ async function init() {
     } catch (err) {
       showToast(`Email failed: ${err.message}`, "error");
     }
-  });
+  };
+  document.getElementById("single-send-email-btn").addEventListener("click", sendSingleApplicantEmail);
+  const srNotifyBtn = document.getElementById("sr-notify-btn");
+  if (srNotifyBtn) srNotifyBtn.addEventListener("click", sendSingleApplicantEmail);
   document.querySelectorAll("[data-sample-kind]").forEach((b) => {
     b.addEventListener("click", () => {
       document.getElementById("single-id-input").value = b.dataset.sampleKind;
@@ -1349,11 +1501,13 @@ async function init() {
 
   const scoreCustom23 = async (rawObj) => {
     try {
+      const formEmail = (document.getElementById("in-EMAIL")?.value || "").trim();
+      const emailToUse = rawObj.email || formEmail;
       const pred = await apiPost("/predict", rawObj);
       const app = normalizeApplicant({
         customer_id: rawObj.customer_id || rawObj.record_id || "CUSTOM-23",
         customer_name: rawObj.customer_name || "Custom Applicant",
-        email: rawObj.email || "",
+        email: emailToUse,
         default_probability: pred.default_probability,
         risk_classification: pred.risk_classification,
         suggested_action: pred.suggested_action,
@@ -1378,8 +1532,149 @@ async function init() {
   };
 
   document.getElementById("score-custom-23-btn").addEventListener("click", () => {
-    scoreCustom23(readRaw23FromForm());
+    try {
+      const payload = readRaw23FromForm();
+      scoreCustom23(payload);
+    } catch (err) {
+      showToast(err.message, "error");
+    }
   });
+
+  const toggle23Btn = document.getElementById("toggle-23-btn");
+  const adv23Wrap = document.getElementById("advanced-23-wrap");
+  if (toggle23Btn && adv23Wrap) {
+    toggle23Btn.addEventListener("click", () => {
+      const hidden = adv23Wrap.classList.toggle("hidden");
+      toggle23Btn.textContent = hidden ? "Show All 23 Inputs" : "Use Final 9 Inputs";
+    });
+  }
+
+  // Case 2: Existing vs New-to-Credit (NTC) tabs & handlers
+  document.querySelectorAll("[data-single-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-single-mode]").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      const isNtc = btn.dataset.singleMode === "ntc";
+      const exWrap = document.getElementById("single-existing-wrap");
+      exWrap.style.display = isNtc ? "none" : "flex";
+      document.getElementById("single-ntc-wrap").classList.toggle("hidden", !isNtc);
+    });
+  });
+
+  const ntcDocs = [];
+  document.getElementById("ntc-doc-input").addEventListener("change", async (e) => {
+    const files = Array.from(e.target.files || []);
+    if (!files.length) return;
+    ntcDocs.length = 0;
+    files.forEach((f) => ntcDocs.push(f.name));
+    document.getElementById("ntc-doc-list").textContent = `Attached: ${ntcDocs.join(", ")} (running OCR...)`;
+    showToast("Running OCR extraction on uploaded document(s)...", "info");
+
+    try {
+      const toBase64 = (file) => new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve({ filename: file.name, content_base64: String(reader.result || "") });
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+      const encodedFiles = await Promise.all(files.slice(0, 5).map(toBase64));
+      const ocrRes = await apiPost("/ntc/ocr", { files: encodedFiles });
+      document.getElementById("ntc-doc-text").value = ocrRes.extracted_text || "";
+      if (ocrRes.monthly_income != null) {
+        document.getElementById("ntc-income").value = String(ocrRes.monthly_income);
+      }
+      if (ocrRes.existing_monthly_debt != null) {
+        document.getElementById("ntc-debt").value = String(ocrRes.existing_monthly_debt);
+      }
+      document.getElementById("ntc-doc-list").textContent = `Attached & OCR scanned: ${ntcDocs.join(", ")}`;
+      showToast(
+        ocrRes.extracted_text
+          ? "OCR extraction complete!"
+          : "No readable text found in document; please enter Income & EMI manually.",
+        ocrRes.extracted_text ? "success" : "info"
+      );
+    } catch (err) {
+      document.getElementById("ntc-doc-list").textContent = `Attached: ${ntcDocs.join(", ")}`;
+      showToast(`OCR failed: ${err.message}`, "error");
+    }
+  });
+
+  document.getElementById("ntc-sample-btn").addEventListener("click", () => {
+    ntcDocs.length = 0;
+    ntcDocs.push("PAN_Card.pdf", "Salary_Slip_Nov2026.txt");
+    document.getElementById("ntc-doc-list").textContent = `Attached: ${ntcDocs.join(", ")}`;
+    document.getElementById("ntc-doc-text").value =
+      "Employee: Aarav Verma\nMonthly Income: ₹45,000\nExisting Education Loan EMI: ₹8,000\nBank: HDFC Salary Account";
+    document.getElementById("ntc-income").value = "45000";
+    document.getElementById("ntc-debt").value = "8000";
+    showToast("Sample payslip extracted into Income & Debt fields.", "info");
+  });
+
+  let latestNtcRes = null;
+  document.getElementById("ntc-assess-btn").addEventListener("click", async () => {
+    try {
+      const res = await apiPost("/ntc/assess", {
+        applicant_name: document.getElementById("ntc-name").value.trim() || "New Applicant",
+        email: document.getElementById("ntc-email").value.trim() || null,
+        employment_type: document.getElementById("ntc-emp").value,
+        monthly_income: Number(document.getElementById("ntc-income").value || 0),
+        existing_monthly_debt: Number(document.getElementById("ntc-debt").value || 0),
+        documents_provided: ntcDocs,
+        extracted_text: document.getElementById("ntc-doc-text").value || null,
+      });
+      latestNtcRes = res;
+      document.getElementById("ntc-res-dti").textContent = `${res.dti_pct}%`;
+      document.getElementById("ntc-res-disp").textContent = fmtINR(res.disposable_income);
+      document.getElementById("ntc-res-limit").textContent = fmtINR(res.starter_credit_limit);
+      document.getElementById("ntc-res-risk").innerHTML = `<span class="pill ${riskPillClass(res.risk_classification)}">${esc(res.risk_classification)}</span>`;
+      document.getElementById("ntc-res-action").textContent =
+        `${res.recommended_action}${res.missing_documents.length ? ` Missing docs: ${res.missing_documents.join(", ")}.` : ""}`;
+      showToast(`NTC Starter Limit: ${fmtINR(res.starter_credit_limit)} (${res.risk_classification})`, "success");
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+
+  const sendNtcEmail = async (eventType) => {
+    const recipient = document.getElementById("ntc-email").value.trim();
+    if (!recipient.includes("@")) {
+      showToast("Enter a valid Applicant Email in the New-to-Credit form.", "error");
+      return;
+    }
+    if (!state.employeeKey) {
+      showToast("Set your Employee API Key in Settings first.", "error");
+      return;
+    }
+    if (eventType === "final_decision" && !latestNtcRes) {
+      showToast("Click Assess & Set Starter Limit before sending the decision email.", "error");
+      return;
+    }
+    const appId = `NTC-${recipient.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 8)}`;
+    const decText = latestNtcRes?.risk_classification === "HIGH"
+      ? "SECURED CARD ONLY (₹10,000 LIMIT)"
+      : `APPROVED (STARTER LIMIT ${fmtINR(latestNtcRes?.starter_credit_limit || 20000)})`;
+    try {
+      const res = await apiPost(
+        "/notifications/send",
+        {
+          event_type: eventType,
+          recipient_email: recipient,
+          application_id: appId,
+          customer_name: document.getElementById("ntc-name").value.trim() || "Applicant",
+          decision: decText,
+          risk_classification: latestNtcRes?.risk_classification || "MEDIUM",
+          missing_documents: latestNtcRes?.missing_documents?.length ? latestNtcRes.missing_documents : ["Income Proof", "6-Month Bank Statement"],
+        },
+        { "X-Employee-Key": state.employeeKey }
+      );
+      showToast(res.success ? `Email sent to ${recipient}` : res.message, res.success ? "success" : "info");
+      await loadEmailLogs();
+    } catch (err) {
+      showToast(`Email failed: ${err.message}`, "error");
+    }
+  };
+  document.getElementById("ntc-send-missing-btn").addEventListener("click", () => sendNtcEmail("missing_documents"));
+  document.getElementById("ntc-send-approval-btn").addEventListener("click", () => sendNtcEmail("final_decision"));
 
   document.getElementById("single-csv-input").addEventListener("change", (e) => {
     const file = e.target.files[0];

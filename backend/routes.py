@@ -1,5 +1,5 @@
 """API Route definitions for CreditRisk-X FastAPI backend."""
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
@@ -71,6 +71,26 @@ class ExplainRequest(BaseModel):
 
 class ChatbotRequest(BaseModel):
     message: str
+
+
+class NTCAssessRequest(BaseModel):
+    applicant_name: str = "New Applicant"
+    email: Optional[str] = None
+    age: int = Field(24, ge=18, le=100)
+    employment_type: Literal["salaried", "self_employed", "student"] = "salaried"
+    monthly_income: float = Field(0, ge=0)
+    existing_monthly_debt: float = Field(0, ge=0)
+    documents_provided: List[str] = Field(default_factory=list)
+    extracted_text: Optional[str] = None
+
+
+class NTCDocFile(BaseModel):
+    filename: str
+    content_base64: str
+
+
+class NTCOCRRequest(BaseModel):
+    files: List[NTCDocFile]
 
 
 class PredictBatchRequest(BaseModel):
@@ -429,3 +449,144 @@ def demo_applicants(limit: int = Query(5, ge=1, le=15)):
     scored = predict_batch_endpoint(PredictBatchRequest(records=records, threshold=config.DEFAULT_THRESHOLD))
     combined = scored["table_predicted_default"] + scored["table_predicted_non_default"]
     return {"records": combined, "threshold": scored["threshold"]}
+
+
+_ocr_engine = None
+
+
+def _get_ocr_engine():
+    global _ocr_engine
+    if _ocr_engine is None:
+        from rapidocr_onnxruntime import RapidOCR
+        _ocr_engine = RapidOCR()
+    return _ocr_engine
+
+
+def _extract_income_debt(text: str):
+    import re
+    income = None
+    debt = None
+    m_inc = re.search(
+        r"(?:monthly\s*income|salary|net\s*pay|income)(?!\s*tax)\s*[:=\-]?\s*(?:rs\.?|inr|₹)?\s*(\d[\d,]*(?:\.\d+)?)",
+        text, re.I,
+    )
+    if m_inc:
+        income = float(m_inc.group(1).replace(",", ""))
+    m_debt = re.search(
+        r"(?:existing\s*(?:monthly\s*)?(?:em[il1]|debt)|em[il1]|debt|loan(?!\s*(?:account|id|no|number))|obligation)\s*[:=\-]?\s*(?:rs\.?|inr|₹)?\s*(\d[\d,]*(?:\.\d+)?)",
+        text, re.I,
+    )
+    if m_debt:
+        debt = float(m_debt.group(1).replace(",", ""))
+    return income, debt
+
+
+@router.post("/ntc/ocr")
+def ntc_ocr(req: NTCOCRRequest):
+    """Extract text and Income/EMI fields from uploaded PDF, image, or text documents."""
+    import base64
+    import io
+    import numpy as np
+    from PIL import Image
+
+    all_texts: List[str] = []
+    for f in req.files[:5]:
+        b64 = f.content_base64.split(",", 1)[-1]
+        raw = base64.b64decode(b64)
+        ext = f.filename.lower().rsplit(".", 1)[-1] if "." in f.filename else ""
+
+        if ext in ("txt", "csv"):
+            all_texts.append(raw.decode("utf-8", errors="replace"))
+        elif ext == "pdf":
+            import pymupdf
+            doc = pymupdf.open(stream=raw, filetype="pdf")
+            pdf_text = "\n".join(page.get_text() for page in doc[:5]).strip()
+            if len(pdf_text) >= 15:
+                all_texts.append(pdf_text)
+            else:
+                ocr = _get_ocr_engine()
+                for page in doc[:3]:
+                    pix = page.get_pixmap(dpi=180)
+                    img = np.array(Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB"))
+                    res, _ = ocr(img)
+                    if res:
+                        all_texts.append("\n".join(line[1] for line in res))
+        elif ext in ("png", "jpg", "jpeg", "webp", "bmp"):
+            ocr = _get_ocr_engine()
+            img = np.array(Image.open(io.BytesIO(raw)).convert("RGB"))
+            res, _ = ocr(img)
+            if res:
+                all_texts.append("\n".join(line[1] for line in res))
+
+    combined = "\n".join(t for t in all_texts if t.strip()).strip()
+    income, debt = _extract_income_debt(combined) if combined else (None, None)
+    return {
+        "extracted_text": combined,
+        "monthly_income": income,
+        "existing_monthly_debt": debt,
+        "engine": "pymupdf+rapidocr",
+    }
+
+
+@router.post("/ntc/assess")
+def ntc_assess(req: NTCAssessRequest):
+    """Assess a New-to-Credit (first-time card) applicant using income, debt obligations, and document text."""
+    import re
+
+    income = float(req.monthly_income or 0)
+    debt = float(req.existing_monthly_debt or 0)
+    text = req.extracted_text or ""
+
+    if text and income <= 0:
+        m_inc = re.search(r"(?:monthly\s*income|salary|net\s*pay|income)(?!\s*tax)\s*[:=\-]?\s*(?:rs\.?|inr|₹)?\s*(\d[\d,]*(?:\.\d+)?)", text, re.I)
+        if m_inc:
+            income = float(m_inc.group(1).replace(",", ""))
+    if text and debt <= 0:
+        m_debt = re.search(r"(?:existing\s*(?:monthly\s*)?(?:emi|debt)|emi|debt|loan(?!\s*(?:account|id|no|number))|obligation)\s*[:=\-]?\s*(?:rs\.?|inr|₹)?\s*(\d[\d,]*(?:\.\d+)?)", text, re.I)
+        if m_debt:
+            debt = float(m_debt.group(1).replace(",", ""))
+
+    if income <= 0:
+        raise HTTPException(status_code=400, detail="Monthly income must be greater than 0 (enter it or provide document text).")
+
+    dti = debt / income
+    disposable = max(0.0, income - debt)
+    emp_factor = 1.0 if req.employment_type == "salaried" else (0.85 if req.employment_type == "self_employed" else 0.5)
+
+    if dti > 0.50 or disposable < 8000:
+        risk = "HIGH"
+        starter_limit = 10000
+        action = "High Debt-to-Income for a first-time borrower. Recommend Secured Card only (₹ 10,000 limit) or Decline."
+    elif dti > 0.30:
+        risk = "MEDIUM"
+        starter_limit = int(min(50000, max(15000, round((disposable * 1.2 * emp_factor) / 1000) * 1000)))
+        action = "Moderate DTI. Approve with conservative New-to-Credit starter limit and review after 6 months of on-time payments."
+    else:
+        risk = "LOW"
+        starter_limit = int(min(75000, max(20000, round((disposable * 1.8 * emp_factor) / 1000) * 1000)))
+        action = "Healthy income-to-debt profile. Approve with initial New-to-Credit starter limit; eligible for limit upgrade after 6 months."
+
+    names_lower = " ".join(d.lower() for d in req.documents_provided)
+    missing_docs: List[str] = []
+    if not any(k in names_lower for k in ("pan", "aadhaar", "aadhar", "id", "passport", "driver", "licen", "voter")):
+        missing_docs.append("Identity Proof (PAN/Aadhaar)")
+    if not any(k in names_lower for k in ("payslip", "salary", "itr", "income")):
+        missing_docs.append("Income Proof (Payslip / ITR)")
+    if not any(k in names_lower for k in ("bank", "statement")):
+        missing_docs.append("6-Month Bank Statement")
+    docs_count = len(req.documents_provided)
+
+    return {
+        "applicant_type": "NEW_TO_CREDIT",
+        "applicant_name": req.applicant_name,
+        "email": req.email,
+        "monthly_income": income,
+        "existing_monthly_debt": debt,
+        "disposable_income": round(disposable, 2),
+        "dti_pct": round(dti * 100, 1),
+        "risk_classification": risk,
+        "starter_credit_limit": starter_limit,
+        "recommended_action": action,
+        "documents_count": docs_count,
+        "missing_documents": missing_docs,
+    }
