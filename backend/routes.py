@@ -78,8 +78,8 @@ class NTCAssessRequest(BaseModel):
     email: Optional[str] = None
     age: int = Field(24, ge=18, le=100)
     employment_type: Literal["salaried", "self_employed", "student"] = "salaried"
-    monthly_income: float = Field(0, ge=0)
-    existing_monthly_debt: float = Field(0, ge=0)
+    monthly_income: Optional[float] = Field(None, ge=0)
+    existing_monthly_debt: Optional[float] = Field(None, ge=0)
     documents_provided: List[str] = Field(default_factory=list)
     extracted_text: Optional[str] = None
 
@@ -96,6 +96,7 @@ class NTCOCRRequest(BaseModel):
 class PredictBatchRequest(BaseModel):
     records: List[Dict[str, Any]] = Field(..., min_length=1, max_length=10000)
     threshold: Optional[float] = Field(config.DEFAULT_THRESHOLD, ge=0.0, le=1.0)
+    source_name: Optional[str] = "uploaded.csv"
 
 
 # ---------------------------------------------------------------------------
@@ -190,7 +191,7 @@ def predict_batch_endpoint(payload: PredictBatchRequest):
     if not is_model_available():
         raise HTTPException(status_code=503, detail="ML model artifacts are not available.")
 
-    threshold = payload.threshold or config.DEFAULT_THRESHOLD
+    threshold = config.DEFAULT_THRESHOLD if payload.threshold is None else payload.threshold
     table_predicted_default: List[Dict[str, Any]] = []
     table_predicted_non_default: List[Dict[str, Any]] = []
 
@@ -265,7 +266,13 @@ def predict_batch_endpoint(payload: PredictBatchRequest):
         else:
             table_predicted_non_default.append(item)
 
+    batch_id = database.save_prediction_batch(
+        table_predicted_default + table_predicted_non_default,
+        source_name=payload.source_name or "uploaded.csv",
+    )
+
     return {
+        "batch_id": batch_id,
         "threshold": threshold,
         "total_processed": len(payload.records),
         "skipped_count": skipped_count,
@@ -276,6 +283,17 @@ def predict_batch_endpoint(payload: PredictBatchRequest):
         "table_predicted_default": table_predicted_default,
         "table_predicted_non_default": table_predicted_non_default,
     }
+
+
+@router.get("/predict/batch/latest", dependencies=[Depends(require_employee)])
+def get_latest_batch_endpoint():
+    return database.get_latest_prediction_batch()
+
+
+@router.delete("/predict/batch/latest", dependencies=[Depends(require_employee)])
+def clear_latest_batch_endpoint():
+    database.clear_prediction_batches()
+    return {"cleared": True}
 
 
 # ---------------------------------------------------------------------------
@@ -561,21 +579,23 @@ def ntc_assess(req: NTCAssessRequest):
     """Assess a New-to-Credit (first-time card) applicant using income, debt obligations, and document text."""
     import re
 
-    income = float(req.monthly_income or 0)
-    debt = float(req.existing_monthly_debt or 0)
+    income = req.monthly_income
+    debt = req.existing_monthly_debt
     text = req.extracted_text or ""
 
-    if text and income <= 0:
+    if text and income is None:
         m_inc = re.search(r"(?:monthly\s*income|salary|net\s*pay|income)(?!\s*tax)\s*[:=\-]?\s*(?:rs\.?|inr|₹)?\s*(\d[\d,]*(?:\.\d+)?)", text, re.I)
         if m_inc:
             income = float(m_inc.group(1).replace(",", ""))
-    if text and debt <= 0:
+    if text and debt is None:
         m_debt = re.search(r"(?:existing\s*(?:monthly\s*)?(?:emi|debt)|emi|debt|loan(?!\s*(?:account|id|no|number))|obligation)\s*[:=\-]?\s*(?:rs\.?|inr|₹)?\s*(\d[\d,]*(?:\.\d+)?)", text, re.I)
         if m_debt:
             debt = float(m_debt.group(1).replace(",", ""))
 
-    if income <= 0:
-        raise HTTPException(status_code=400, detail="Monthly income must be greater than 0 (enter it or provide document text).")
+    if income is None or income <= 0:
+        raise HTTPException(status_code=400, detail="Monthly income was not entered (or could not be extracted).")
+    if debt is None:
+        raise HTTPException(status_code=400, detail="Existing monthly debt / EMI was not entered (enter 0 if none).")
 
     dti = debt / income
     disposable = max(0.0, income - debt)

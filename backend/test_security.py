@@ -122,3 +122,96 @@ class TestSecurityAndValidation(unittest.TestCase):
             headers=self.auth,
         )
         self.assertEqual(res_ext.status_code, 400)
+
+    def test_05_bulk_prediction_persistence(self):
+        # Auth required for latest batch endpoints
+        self.assertEqual(self.client.get("/api/predict/batch/latest").status_code, 401)
+        self.assertEqual(self.client.delete("/api/predict/batch/latest").status_code, 401)
+
+        # Clear any prior batch
+        res_clear_init = self.client.delete("/api/predict/batch/latest", headers=self.auth)
+        self.assertEqual(res_clear_init.status_code, 200)
+        self.assertEqual(res_clear_init.json(), {"cleared": True})
+
+        # Score and persist a batch
+        rec = dict(VALID_RAW, customer_id="CUST-PERSIST-1", customer_name="Persisted User")
+        res_post = self.client.post(
+            "/api/predict/batch",
+            json={"records": [rec], "source_name": "my_upload.csv"},
+            headers=self.auth,
+        )
+        self.assertEqual(res_post.status_code, 200)
+        post_data = res_post.json()
+        self.assertTrue(post_data.get("batch_id"))
+
+        # Simulate browser refresh: GET /api/predict/batch/latest returns persisted batch
+        res_latest = self.client.get("/api/predict/batch/latest", headers=self.auth)
+        self.assertEqual(res_latest.status_code, 200)
+        latest_data = res_latest.json()
+        self.assertEqual(latest_data.get("batch_id"), post_data["batch_id"])
+        self.assertEqual(latest_data.get("source_name"), "my_upload.csv")
+        self.assertEqual(len(latest_data.get("records", [])), 1)
+        self.assertEqual(latest_data["records"][0]["customer_id"], "CUST-PERSIST-1")
+
+        # DELETE /api/predict/batch/latest clears persisted batch
+        res_del = self.client.delete("/api/predict/batch/latest", headers=self.auth)
+        self.assertEqual(res_del.status_code, 200)
+        self.assertEqual(res_del.json(), {"cleared": True})
+
+        res_after = self.client.get("/api/predict/batch/latest", headers=self.auth)
+        self.assertEqual(res_after.status_code, 200)
+        self.assertEqual(res_after.json().get("records"), [])
+
+    def test_06_no_silent_default_imputation(self):
+        # 1. Batch prediction skips rows missing required features instead of imputing
+        bad_row = dict(VALID_RAW, customer_id="CUST-MISSING-1")
+        bad_row.pop("LIMIT_BAL")
+        res_batch = self.client.post(
+            "/api/predict/batch",
+            json={"records": [bad_row], "source_name": "missing_col.csv"},
+            headers=self.auth,
+        )
+        self.assertEqual(res_batch.status_code, 200)
+        data = res_batch.json()
+        self.assertEqual(data.get("skipped_count"), 1)
+        self.assertEqual(data.get("imputed_count"), 0)
+        self.assertEqual(data.get("predicted_default_count"), 0)
+        self.assertEqual(data.get("predicted_non_default_count"), 0)
+        self.assertTrue(any("LIMIT_BAL" in err for err in data.get("errors", [])))
+
+        bad_pay = dict(VALID_RAW, customer_id="CUST-MISSING-2")
+        bad_pay["PAY_0"] = None
+        res_pay = self.client.post(
+            "/api/predict/batch",
+            json={"records": [bad_pay], "source_name": "missing_pay0.csv"},
+            headers=self.auth,
+        )
+        self.assertEqual(res_pay.status_code, 200)
+        pay_data = res_pay.json()
+        self.assertEqual(pay_data.get("skipped_count"), 1)
+        self.assertTrue(any("PAY_0" in err for err in pay_data.get("errors", [])))
+
+        # 2. NTC assess without existing_monthly_debt (and no doc text) returns 400
+        res_ntc_missing = self.client.post(
+            "/api/ntc/assess",
+            json={
+                "applicant_name": "NTC Test",
+                "employment_type": "salaried",
+                "monthly_income": 50000,
+            },
+            headers=self.auth,
+        )
+        self.assertEqual(res_ntc_missing.status_code, 400)
+
+        # Explicit 0 debt is accepted
+        res_ntc_zero = self.client.post(
+            "/api/ntc/assess",
+            json={
+                "applicant_name": "NTC Test",
+                "employment_type": "salaried",
+                "monthly_income": 50000,
+                "existing_monthly_debt": 0,
+            },
+            headers=self.auth,
+        )
+        self.assertEqual(res_ntc_zero.status_code, 200)

@@ -215,11 +215,11 @@ function normalizeApplicant(item, idx = 0) {
     suggested_action: item.suggested_action || "",
     due_amount: dueAmt,
     due_date: fs.due_date || "05 Dec 2026",
-    limit_bal: Number(fs.limit_bal || 0),
-    age: Number(fs.age || 0),
-    sex: Number(fs.sex || 2),
-    education: Number(fs.education || 2),
-    marriage: Number(fs.marriage || 1),
+    limit_bal: fs.limit_bal != null && fs.limit_bal !== "" ? Number(fs.limit_bal) : null,
+    age: fs.age != null && fs.age !== "" ? Number(fs.age) : null,
+    sex: fs.sex != null && fs.sex !== "" ? Number(fs.sex) : null,
+    education: fs.education != null && fs.education !== "" ? Number(fs.education) : null,
+    marriage: fs.marriage != null && fs.marriage !== "" ? Number(fs.marriage) : null,
     bills,
     payments,
     pay_statuses: payStatuses,
@@ -390,32 +390,50 @@ async function loadSingleById(idOrKind) {
 
   let reasons = [];
   if (app) {
+    const hasAll6 = (arr) =>
+      Array.isArray(arr) &&
+      arr.length === 6 &&
+      arr.every((v) => v != null && v !== "" && Number.isFinite(Number(v)));
+    if (
+      !(app.limit_bal > 0) ||
+      !(app.age >= 18) ||
+      app.sex == null ||
+      app.education == null ||
+      app.marriage == null ||
+      !hasAll6(app.bills) ||
+      !hasAll6(app.payments) ||
+      !hasAll6(app.pay_statuses)
+    ) {
+      showToast("Incomplete applicant record: required fields were not entered.", "error");
+      return;
+    }
+
     // Score via /api/predict to get real TreeSHAP reasons
     try {
       const payload = {
-        LIMIT_BAL: app.limit_bal || 50000,
-        SEX: app.sex || 2,
-        EDUCATION: app.education || 2,
-        MARRIAGE: app.marriage || 1,
-        AGE: app.age || 30,
-        PAY_0: app.pay_statuses[0] ?? 0,
-        PAY_2: app.pay_statuses[1] ?? 0,
-        PAY_3: app.pay_statuses[2] ?? 0,
-        PAY_4: app.pay_statuses[3] ?? 0,
-        PAY_5: app.pay_statuses[4] ?? 0,
-        PAY_6: app.pay_statuses[5] ?? 0,
-        BILL_AMT1: app.bills[0] ?? 0,
-        BILL_AMT2: app.bills[1] ?? 0,
-        BILL_AMT3: app.bills[2] ?? 0,
-        BILL_AMT4: app.bills[3] ?? 0,
-        BILL_AMT5: app.bills[4] ?? 0,
-        BILL_AMT6: app.bills[5] ?? 0,
-        PAY_AMT1: app.payments[0] ?? 0,
-        PAY_AMT2: app.payments[1] ?? 0,
-        PAY_AMT3: app.payments[2] ?? 0,
-        PAY_AMT4: app.payments[3] ?? 0,
-        PAY_AMT5: app.payments[4] ?? 0,
-        PAY_AMT6: app.payments[5] ?? 0,
+        LIMIT_BAL: Number(app.limit_bal),
+        SEX: Number(app.sex),
+        EDUCATION: Number(app.education),
+        MARRIAGE: Number(app.marriage),
+        AGE: Number(app.age),
+        PAY_0: Number(app.pay_statuses[0]),
+        PAY_2: Number(app.pay_statuses[1]),
+        PAY_3: Number(app.pay_statuses[2]),
+        PAY_4: Number(app.pay_statuses[3]),
+        PAY_5: Number(app.pay_statuses[4]),
+        PAY_6: Number(app.pay_statuses[5]),
+        BILL_AMT1: Number(app.bills[0]),
+        BILL_AMT2: Number(app.bills[1]),
+        BILL_AMT3: Number(app.bills[2]),
+        BILL_AMT4: Number(app.bills[3]),
+        BILL_AMT5: Number(app.bills[4]),
+        BILL_AMT6: Number(app.bills[5]),
+        PAY_AMT1: Number(app.payments[0]),
+        PAY_AMT2: Number(app.payments[1]),
+        PAY_AMT3: Number(app.payments[2]),
+        PAY_AMT4: Number(app.payments[3]),
+        PAY_AMT5: Number(app.payments[4]),
+        PAY_AMT6: Number(app.payments[5]),
       };
       const pred = await apiPost("/predict", payload);
       reasons = pred.reasons || [];
@@ -424,7 +442,10 @@ async function loadSingleById(idOrKind) {
       app.risk_classification = pred.risk_classification;
       app.flagged = Boolean(pred.flagged);
       app.suggested_action = pred.suggested_action;
-    } catch (_) {}
+    } catch (err) {
+      showToast(`Could not score applicant: ${err.message}`, "error");
+      return;
+    }
   } else if (["low", "medium", "high"].includes(query.toLowerCase())) {
     const kind = query.toLowerCase();
     try {
@@ -480,7 +501,7 @@ function renderSingleApplicant(app, reasons = []) {
   document.getElementById("sd-email").textContent = app.email || "Not provided";
   document.getElementById("sd-name").textContent = app.customer_name;
   document.getElementById("sd-age").textContent = app.age ? `${app.age} Years` : "--";
-  document.getElementById("sd-edu").textContent = EDU_LABELS[app.education] || "University";
+  document.getElementById("sd-edu").textContent = EDU_LABELS[app.education] || "Not specified";
   document.getElementById("sd-limit").textContent = fmtINR(app.limit_bal);
 
   const approvalProb = Math.max(0, 1 - app.default_probability);
@@ -617,28 +638,28 @@ function renderSingleApplicant(app, reasons = []) {
 const PAY_KEYS = ["PAY_0", "PAY_2", "PAY_3", "PAY_4", "PAY_5", "PAY_6"];
 
 function populateRaw23AndRender46(app) {
-  const limit = Math.max(1, Number(app.limit_bal || 50000));
-  const bills = app.bills.map(Number);
-  const pays = app.payments.map(Number);
-  const statuses = app.pay_statuses.map(Number);
+  const limit = app.limit_bal != null && Number(app.limit_bal) > 0 ? Number(app.limit_bal) : null;
+  const bills = app.bills.map((x) => (x != null && x !== "" ? Number(x) : null));
+  const pays = app.payments.map((x) => (x != null && x !== "" ? Number(x) : null));
+  const statuses = app.pay_statuses.map((x) => (x != null && x !== "" ? Number(x) : null));
   const avg6 = (arr) => (arr.length ? arr.reduce((s, x) => s + Number(x || 0), 0) / arr.length : 0);
 
   let streak = 0;
-  for (const s of statuses) { if (s > 0) streak++; else break; }
+  for (const s of statuses) { if (s != null && s > 0) streak++; else break; }
 
-  document.getElementById("in-LIMIT_BAL").value = limit;
-  document.getElementById("in-AGE").value = app.age || 30;
-  document.getElementById("in-MARRIAGE").value = String(app.marriage || 1);
-  document.getElementById("in-SEX").value = String(app.sex || 2);
-  document.getElementById("in-EDUCATION").value = String(app.education || 2);
+  document.getElementById("in-LIMIT_BAL").value = app.limit_bal != null ? app.limit_bal : "";
+  document.getElementById("in-AGE").value = app.age != null ? app.age : "";
+  document.getElementById("in-MARRIAGE").value = app.marriage != null ? String(app.marriage) : "";
+  document.getElementById("in-SEX").value = app.sex != null ? String(app.sex) : "";
+  document.getElementById("in-EDUCATION").value = app.education != null ? String(app.education) : "";
   const emailInput = document.getElementById("in-EMAIL");
   if (emailInput) emailInput.value = app.email || "";
 
-  document.getElementById("in-UTIL_LATEST").value = ((bills[0] || 0) / limit).toFixed(2);
-  document.getElementById("in-UTIL_MEAN_6M").value = (avg6(bills) / limit).toFixed(2);
-  document.getElementById("in-RECENT_LATE_3M").value = statuses.slice(0, 3).filter((s) => s > 0).length;
-  document.getElementById("in-SEVERE_LATE_6M").value = statuses.filter((s) => s >= 2).length;
-  document.getElementById("in-ACTIVE_PAY_6M").value = pays.filter((p) => p > 0).length;
+  document.getElementById("in-UTIL_LATEST").value = limit ? ((bills[0] || 0) / limit).toFixed(2) : "";
+  document.getElementById("in-UTIL_MEAN_6M").value = limit ? (avg6(bills) / limit).toFixed(2) : "";
+  document.getElementById("in-RECENT_LATE_3M").value = statuses.slice(0, 3).filter((s) => s != null && s > 0).length;
+  document.getElementById("in-SEVERE_LATE_6M").value = statuses.filter((s) => s != null && s >= 2).length;
+  document.getElementById("in-ACTIVE_PAY_6M").value = pays.filter((p) => p != null && p > 0).length;
   document.getElementById("in-CONSEC_LATE").value = streak;
 
   const tbody = document.getElementById("raw-months-inputs");
@@ -646,9 +667,9 @@ function populateRaw23AndRender46(app) {
     tbody.innerHTML = MONTHS_6.map((m, i) => `
       <tr>
         <td>${m}</td>
-        <td><input type="number" class="input compact" id="in-${PAY_KEYS[i]}" value="${Number(app.pay_statuses[i] ?? 0)}" min="-2" max="8"></td>
-        <td><input type="number" class="input compact" id="in-BILL_AMT${i + 1}" value="${Number(app.bills[i] ?? 0)}"></td>
-        <td><input type="number" class="input compact" id="in-PAY_AMT${i + 1}" value="${Number(app.payments[i] ?? 0)}" min="0"></td>
+        <td><input type="number" class="input compact" id="in-${PAY_KEYS[i]}" value="${app.pay_statuses[i] != null && app.pay_statuses[i] !== "" ? Number(app.pay_statuses[i]) : ""}" min="-2" max="8"></td>
+        <td><input type="number" class="input compact" id="in-BILL_AMT${i + 1}" value="${app.bills[i] != null && app.bills[i] !== "" ? Number(app.bills[i]) : ""}"></td>
+        <td><input type="number" class="input compact" id="in-PAY_AMT${i + 1}" value="${app.payments[i] != null && app.payments[i] !== "" ? Number(app.payments[i]) : ""}" min="0"></td>
       </tr>
     `).join("");
   }
@@ -864,7 +885,7 @@ async function runBulkPrediction(records, sourceName = "uploaded.csv") {
   document.getElementById("bulk-status-text").textContent = `Scoring ${records.length} rows with XGBoost...`;
 
   try {
-    const res = await apiPost("/predict/batch", { records });
+    const res = await apiPost("/predict/batch", { records, source_name: sourceName });
     const defList = (res.table_predicted_default || []).map((r, i) => normalizeApplicant(r, i));
     const nonDefList = (res.table_predicted_non_default || []).map((r, i) => normalizeApplicant(r, defList.length + i));
     state.applicants = [...defList, ...nonDefList];
@@ -1261,10 +1282,16 @@ async function loadEmailLogs() {
 
 // ---------- Reports ----------
 async function loadReports() {
-  const fn = Math.max(0, parseFloat(document.getElementById("cost-fn").value) || 0);
-  const fp = Math.max(0, parseFloat(document.getElementById("cost-fp").value) || 0);
-  const tp = Math.max(0, parseFloat(document.getElementById("cost-tp").value) || 0);
-  const tn = Math.max(0, parseFloat(document.getElementById("cost-tn").value) || 0);
+  const costIds = ["cost-fn", "cost-fp", "cost-tp", "cost-tn"];
+  const costVals = costIds.map((id) => {
+    const raw = (document.getElementById(id)?.value ?? "").trim();
+    return raw === "" ? NaN : Number(raw);
+  });
+  if (costVals.some((v) => !Number.isFinite(v) || v < 0)) {
+    showToast("Cost matrix values must be valid non-negative numbers.", "error");
+    return;
+  }
+  const [fn, fp, tp, tn] = costVals;
   const qs = `cost_fn=${fn}&cost_fp=${fp}&cost_tp=${tp}&cost_tn=${tn}`;
 
   try {
@@ -1370,6 +1397,28 @@ async function refreshHealth() {
   }
 }
 
+async function loadLatestOrDemoApplicants() {
+  if (!state.employeeKey) return;
+  try {
+    const res = await apiGet("/predict/batch/latest");
+    if (res.records && res.records.length > 0) {
+      state.applicants = res.records.map((r, i) => normalizeApplicant(r, i));
+      state.activeBulkId = state.applicants[0]?.customer_id || null;
+      const fileNameEl = document.getElementById("csv-file-name");
+      const fileMetaEl = document.getElementById("csv-file-meta");
+      if (fileNameEl) fileNameEl.textContent = res.source_name || "uploaded.csv";
+      if (fileMetaEl) fileMetaEl.textContent = `${state.applicants.length} rows scored`;
+      setStepper(3);
+      return;
+    }
+  } catch (_) {}
+  try {
+    const res = await apiGet("/demo-applicants?limit=5");
+    state.applicants = (res.records || []).map((r, i) => normalizeApplicant(r, i));
+    state.activeBulkId = state.applicants[0]?.customer_id || null;
+  } catch (_) {}
+}
+
 // ---------- Boot & Event Wiring ----------
 async function init() {
   const sidebarEl = document.querySelector(".sidebar");
@@ -1443,6 +1492,9 @@ async function init() {
       document.getElementById("settings-key-msg").textContent = "Employee API key verified and saved.";
       showToast("Employee key verified.", "success");
       renderEmailLogs();
+      await loadLatestOrDemoApplicants();
+      renderDashboard();
+      renderBulkView();
     } else {
       sessionStorage.removeItem("abhaya_emp_key");
       state.employeeKey = "";
@@ -1461,8 +1513,12 @@ async function init() {
     if (e.key === "Enter") loadSingleById(e.target.value);
   });
   const sendSingleApplicantEmail = async () => {
+    const app = state.currentSingleApp;
+    if (!app) {
+      showToast("Please load and score an applicant first.", "error");
+      return;
+    }
     const typedEmail = document.getElementById("single-id-input").value.trim();
-    const app = state.currentSingleApp || { customer_name: "Applicant", application_id: "APP-SINGLE", risk_classification: "MEDIUM" };
     const recipient = (typedEmail.includes("@") ? typedEmail : app.email) || "";
     if (!recipient.includes("@")) {
       showToast("Enter a valid email address in Applicant Email first.", "error");
@@ -1479,9 +1535,9 @@ async function init() {
         {
           event_type: isLowScore ? "credit_limit_adjustment" : "application_submitted",
           recipient_email: recipient,
-          application_id: app.application_id || "APP-SINGLE",
-          customer_name: app.customer_name || "Applicant",
-          risk_classification: app.risk_classification || "MEDIUM",
+          application_id: app.application_id,
+          customer_name: app.customer_name,
+          risk_classification: app.risk_classification,
         },
         { "X-Employee-Key": state.employeeKey }
       );
@@ -1614,15 +1670,23 @@ async function init() {
 
   let latestNtcRes = null;
   document.getElementById("ntc-assess-btn").addEventListener("click", async () => {
+    const nameVal = document.getElementById("ntc-name").value.trim();
+    const incStr = document.getElementById("ntc-income").value.trim();
+    const debtStr = document.getElementById("ntc-debt").value.trim();
+    const docText = document.getElementById("ntc-doc-text").value.trim();
+    if (!docText && (!nameVal || incStr === "" || debtStr === "")) {
+      showToast("Please enter Monthly Income and Existing Monthly Debt (enter 0 if none).", "error");
+      return;
+    }
     try {
       const res = await apiPost("/ntc/assess", {
-        applicant_name: document.getElementById("ntc-name").value.trim() || "New Applicant",
+        applicant_name: nameVal || "New Applicant",
         email: document.getElementById("ntc-email").value.trim() || null,
         employment_type: document.getElementById("ntc-emp").value,
-        monthly_income: Number(document.getElementById("ntc-income").value || 0),
-        existing_monthly_debt: Number(document.getElementById("ntc-debt").value || 0),
+        monthly_income: incStr === "" ? null : Number(incStr),
+        existing_monthly_debt: debtStr === "" ? null : Number(debtStr),
         documents_provided: ntcDocs,
-        extracted_text: document.getElementById("ntc-doc-text").value || null,
+        extracted_text: docText || null,
       });
       latestNtcRes = res;
       document.getElementById("ntc-res-dti").textContent = `${res.dti_pct}%`;
@@ -1748,6 +1812,12 @@ async function init() {
     setStepper(1);
     renderBulkView();
     renderDashboard();
+    if (state.employeeKey) {
+      fetch("/api/predict/batch/latest", {
+        method: "DELETE",
+        headers: { "X-Employee-Key": state.employeeKey },
+      }).catch(() => {});
+    }
   });
 
   document.getElementById("run-bulk-btn").addEventListener("click", () => {
@@ -1893,17 +1963,11 @@ async function init() {
     });
   });
 
-  // Initial data load (5 real demo rows from sample CSV)
+  // Initial data load (latest persisted batch or 5 real demo rows)
   await Promise.all([
     refreshHealth(),
     loadEmailLogs(),
-    (async () => {
-      try {
-        const res = await apiGet("/demo-applicants?limit=5");
-        state.applicants = (res.records || []).map((r, i) => normalizeApplicant(r, i));
-        state.activeBulkId = state.applicants[0]?.customer_id || null;
-      } catch (_) {}
-    })(),
+    loadLatestOrDemoApplicants(),
   ]);
 
   renderDashboard();

@@ -2,6 +2,7 @@
 import atexit
 import json
 import logging
+import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -84,6 +85,18 @@ def _ensure_schema(conn: pymysql.connections.Connection) -> None:
                 payload JSON NOT NULL,
                 created_at DATETIME(6) NOT NULL,
                 INDEX idx_email_logs_idem (idempotency_key, success)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS bulk_batches (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                batch_id VARCHAR(64) NOT NULL,
+                source_name VARCHAR(255) NOT NULL,
+                total_count INT NOT NULL,
+                records_json LONGTEXT NOT NULL,
+                created_at DATETIME(6) NOT NULL
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
             """
         )
@@ -246,6 +259,7 @@ def get_prediction_history(limit: int = 50) -> List[Dict[str, Any]]:
 _mem_users: Dict[str, Dict[str, Any]] = {}
 _mem_applications: Dict[str, Dict[str, Any]] = {}
 _mem_email_logs: List[Dict[str, Any]] = []
+_mem_latest_batch: Optional[Dict[str, Any]] = None
 
 
 def create_user(user_doc: Dict[str, Any]) -> Dict[str, Any]:
@@ -465,3 +479,85 @@ def get_email_logs(limit: int = 50) -> List[Dict[str, Any]]:
         except Exception as e:
             logger.error("Failed to fetch email logs: %s", e)
     return list(reversed(_mem_email_logs[-int(limit):]))
+
+
+def save_prediction_batch(records: List[Dict[str, Any]], source_name: str = "uploaded.csv") -> Optional[str]:
+    """Persist scored bulk prediction records to bulk_batches and in-memory fallback."""
+    global _mem_latest_batch
+    batch_id = f"BATCH-{uuid.uuid4().hex[:12].upper()}"
+    created_at = _utc_now_naive()
+    safe_source = (source_name or "uploaded.csv")[:255]
+    batch_doc = {
+        "batch_id": batch_id,
+        "source_name": safe_source,
+        "records": list(records),
+        "created_at": created_at.isoformat(),
+    }
+    _mem_latest_batch = batch_doc
+
+    conn = get_db()
+    if conn is not None:
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO bulk_batches (batch_id, source_name, total_count, records_json, created_at)
+                    VALUES (%s, %s, %s, %s, %s)
+                    """,
+                    (
+                        batch_id,
+                        safe_source,
+                        len(records),
+                        json.dumps(records, default=str),
+                        created_at,
+                    ),
+                )
+        except Exception as e:
+            logger.error("Failed to save prediction batch: %s", e)
+    return batch_id
+
+
+def get_latest_prediction_batch() -> Dict[str, Any]:
+    """Retrieve the most recent bulk prediction batch from MySQL or in-memory fallback."""
+    conn = get_db()
+    if conn is not None:
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT batch_id, source_name, records_json, created_at
+                    FROM bulk_batches
+                    ORDER BY id DESC
+                    LIMIT 1
+                    """
+                )
+                row = cur.fetchone()
+            if row is not None:
+                records_raw = row.get("records_json")
+                records = json.loads(records_raw) if isinstance(records_raw, str) else (records_raw or [])
+                created_at = row.get("created_at")
+                created_str = created_at.isoformat() if isinstance(created_at, datetime) else str(created_at)
+                return {
+                    "batch_id": row["batch_id"],
+                    "source_name": row["source_name"],
+                    "records": records,
+                    "created_at": created_str,
+                }
+        except Exception as e:
+            logger.error("Failed to fetch latest prediction batch: %s", e)
+    if _mem_latest_batch is not None:
+        return dict(_mem_latest_batch)
+    return {"records": []}
+
+
+def clear_prediction_batches() -> None:
+    """Clear stored bulk prediction batches from MySQL and in-memory fallback."""
+    global _mem_latest_batch
+    _mem_latest_batch = None
+    conn = get_db()
+    if conn is not None:
+        try:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM bulk_batches")
+        except Exception as e:
+            logger.error("Failed to clear prediction batches: %s", e)

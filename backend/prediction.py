@@ -150,65 +150,15 @@ def predict_probability(
     }
 
 
-def _impute_record(rec: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    Impute missing / null / empty-string values in a raw record using
-    domain-safe defaults for each feature group.
-    Returns (imputed_dict, list_of_imputed_column_names).
-    """
-    # Sensible median-ish defaults derived from the UCI credit dataset
-    DEFAULTS: Dict[str, float] = {
-        "LIMIT_BAL": 140000.0,  # median credit limit
-        "SEX":        1.0,
-        "EDUCATION":  2.0,       # university
-        "MARRIAGE":   2.0,       # single
-        "AGE":        35.0,
-        "PAY_0":      0.0,       # on-time / revolving
-        "PAY_2":      0.0,
-        "PAY_3":      0.0,
-        "PAY_4":      0.0,
-        "PAY_5":      0.0,
-        "PAY_6":      0.0,
-        "BILL_AMT1":  0.0,
-        "BILL_AMT2":  0.0,
-        "BILL_AMT3":  0.0,
-        "BILL_AMT4":  0.0,
-        "BILL_AMT5":  0.0,
-        "BILL_AMT6":  0.0,
-        "PAY_AMT1":   0.0,
-        "PAY_AMT2":   0.0,
-        "PAY_AMT3":   0.0,
-        "PAY_AMT4":   0.0,
-        "PAY_AMT5":   0.0,
-        "PAY_AMT6":   0.0,
-    }
-    out = dict(rec)
-    imputed_cols = []
-    for col in RAW_COLUMNS:
-        v = rec.get(col)
-        # Treat None, "", "null", "nan", "na", "n/a" as missing
-        if v is None or (isinstance(v, str) and v.strip().lower() in ("", "null", "nan", "na", "n/a")):
-            out[col] = DEFAULTS[col]
-            imputed_cols.append(col)
-        else:
-            try:
-                out[col] = float(v)
-            except (TypeError, ValueError):
-                out[col] = DEFAULTS[col]
-                imputed_cols.append(col)
-    return out, imputed_cols
-
-
 def predict_batch_probabilities(
     records: List[Dict[str, Any]],
     model_name: str = "xgboost",
-) -> Tuple[List[Optional[float]], List[str]]:
+) -> Tuple[List[Optional[float]], List[str], int]:
     """Vectorized batch probability prediction for up to 10,000+ rows.
 
-    Null / missing feature values are imputed with domain-safe defaults rather
-    than being skipped, so every uploaded row receives a prediction.
-    Imputation details are surfaced via the ``imputed_count`` and ``errors``
-    fields in the response.
+    Rows with missing, null, empty, non-numeric, or out-of-bounds feature
+    values are skipped and reported in ``errors`` rather than silently imputed.
+    Returns ``(probs, errors, 0)`` for 3-tuple compatibility.
     """
     manifest = get_feature_manifest()
     model_obj = get_model(model_name)
@@ -219,20 +169,27 @@ def predict_batch_probabilities(
     errors: List[str] = []
     valid_indices: List[int] = []
     raw_rows: List[Dict[str, float]] = []
-    imputed_count: int = 0
 
     for idx, rec in enumerate(records):
         try:
-            imputed_rec, imputed_cols = _impute_record(rec)
-            _validate_raw_bounds(imputed_rec)
-            if imputed_cols:
-                imputed_count += 1
+            missing_cols = []
+            parsed_rec: Dict[str, Any] = {}
+            for col in RAW_COLUMNS:
+                v = rec.get(col)
+                if v is None or isinstance(v, bool) or (
+                    isinstance(v, str) and v.strip().lower() in ("", "null", "nan", "na", "n/a")
+                ):
+                    missing_cols.append(col)
+                else:
+                    parsed_rec[col] = v
+            if missing_cols:
                 if len(errors) < 10:
                     errors.append(
-                        f"Row {idx + 1}: null values in [{', '.join(imputed_cols[:5])}] "
-                        f"→ imputed with dataset defaults"
+                        f"Row {idx + 1}: skipped — missing/not entered [{', '.join(missing_cols[:5])}]"
                     )
-            raw_rows.append({col: imputed_rec[col] for col in RAW_COLUMNS})
+                continue
+            _validate_raw_bounds(parsed_rec)
+            raw_rows.append({col: float(parsed_rec[col]) for col in RAW_COLUMNS})
             valid_indices.append(idx)
         except Exception as exc:
             if len(errors) < 10:
@@ -246,4 +203,4 @@ def predict_batch_probabilities(
         for pos, orig_idx in enumerate(valid_indices):
             probs[orig_idx] = round(float(batch_probs[pos]), 4)
 
-    return probs, errors, imputed_count
+    return probs, errors, 0
