@@ -1,6 +1,6 @@
 """API Route definitions for CreditRisk-X FastAPI backend."""
 from typing import Any, Dict, List, Literal, Optional, Union
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 import analytics
@@ -14,7 +14,7 @@ from model import get_meta, is_model_available
 import optimization
 import prediction
 import service
-from workflows import workflow_router
+from workflows import require_employee, workflow_router
 
 router = APIRouter(prefix="/api", tags=["CreditRisk-X Core API"])
 router.include_router(workflow_router)
@@ -94,8 +94,8 @@ class NTCOCRRequest(BaseModel):
 
 
 class PredictBatchRequest(BaseModel):
-    records: List[Dict[str, Any]] = Field(..., min_length=1)
-    threshold: Optional[float] = config.DEFAULT_THRESHOLD
+    records: List[Dict[str, Any]] = Field(..., min_length=1, max_length=10000)
+    threshold: Optional[float] = Field(config.DEFAULT_THRESHOLD, ge=0.0, le=1.0)
 
 
 # ---------------------------------------------------------------------------
@@ -126,14 +126,20 @@ def health():
 # ---------------------------------------------------------------------------
 # 2. Prediction Endpoint (supports both full, raw, and wrapped schemas)
 # ---------------------------------------------------------------------------
-@router.post("/predict")
+@router.post("/predict", dependencies=[Depends(require_employee)])
 def predict_endpoint(payload: Dict[str, Any]):
     if not is_model_available():
         raise HTTPException(status_code=503, detail="ML model artifacts are not available.")
 
     # Unpack customer features if nested
     customer_data = payload.get("customer", payload.get("features", payload))
-    threshold = payload.get("threshold", config.DEFAULT_THRESHOLD)
+    raw_threshold = payload.get("threshold", config.DEFAULT_THRESHOLD)
+    try:
+        threshold = float(raw_threshold)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail="threshold must be a number between 0 and 1.")
+    if not (0.0 <= threshold <= 1.0):
+        raise HTTPException(status_code=422, detail="threshold must be between 0.0 and 1.0.")
 
     try:
         pred_res = prediction.predict_probability(customer_data, model_name=config.PRIMARY_MODEL_NAME)
@@ -169,12 +175,12 @@ def predict_endpoint(payload: Dict[str, Any]):
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@router.post("/predict/raw")
+@router.post("/predict/raw", dependencies=[Depends(require_employee)])
 def predict_raw_endpoint(data: prediction.RawCustomerInput):
     return predict_endpoint({"customer": data.model_dump()})
 
 
-@router.post("/predict/batch")
+@router.post("/predict/batch", dependencies=[Depends(require_employee)])
 def predict_batch_endpoint(payload: PredictBatchRequest):
     """
     Batch prediction endpoint that separates results into:
@@ -418,7 +424,7 @@ def sample(kind: str):
     return row
 
 
-@router.get("/demo-applicants")
+@router.get("/demo-applicants", dependencies=[Depends(require_employee)])
 def demo_applicants(limit: int = Query(5, ge=1, le=15)):
     """Return a small set of real sample applicants from data/sample_applications_with_emails.csv scored by XGBoost."""
     import csv
@@ -481,25 +487,42 @@ def _extract_income_debt(text: str):
     return income, debt
 
 
-@router.post("/ntc/ocr")
+MAX_OCR_BYTES = 5 * 1024 * 1024  # 5 MB per uploaded file
+
+
+@router.post("/ntc/ocr", dependencies=[Depends(require_employee)])
 def ntc_ocr(req: NTCOCRRequest):
     """Extract text and Income/EMI fields from uploaded PDF, image, or text documents."""
     import base64
+    import binascii
     import io
     import numpy as np
     from PIL import Image
 
+    Image.MAX_IMAGE_PIXELS = 25_000_000
+
     all_texts: List[str] = []
     for f in req.files[:5]:
-        b64 = f.content_base64.split(",", 1)[-1]
-        raw = base64.b64decode(b64)
+        b64 = f.content_base64.split(",", 1)[-1].strip()
+        if len(b64) > int(MAX_OCR_BYTES * 1.4):
+            raise HTTPException(status_code=413, detail=f"File '{f.filename}' exceeds 5 MB limit.")
+        try:
+            raw = base64.b64decode(b64, validate=True)
+        except (binascii.Error, ValueError):
+            raise HTTPException(status_code=400, detail=f"Invalid base64 encoding for '{f.filename}'.")
+        if len(raw) > MAX_OCR_BYTES:
+            raise HTTPException(status_code=413, detail=f"File '{f.filename}' exceeds 5 MB limit.")
+
         ext = f.filename.lower().rsplit(".", 1)[-1] if "." in f.filename else ""
 
         if ext in ("txt", "csv"):
             all_texts.append(raw.decode("utf-8", errors="replace"))
         elif ext == "pdf":
             import pymupdf
-            doc = pymupdf.open(stream=raw, filetype="pdf")
+            try:
+                doc = pymupdf.open(stream=raw, filetype="pdf")
+            except Exception:
+                raise HTTPException(status_code=400, detail=f"Invalid or corrupted PDF '{f.filename}'.")
             pdf_text = "\n".join(page.get_text() for page in doc[:5]).strip()
             if len(pdf_text) >= 15:
                 all_texts.append(pdf_text)
@@ -512,11 +535,16 @@ def ntc_ocr(req: NTCOCRRequest):
                     if res:
                         all_texts.append("\n".join(line[1] for line in res))
         elif ext in ("png", "jpg", "jpeg", "webp", "bmp"):
+            try:
+                img = np.array(Image.open(io.BytesIO(raw)).convert("RGB"))
+            except Exception:
+                raise HTTPException(status_code=400, detail=f"Invalid or corrupted image '{f.filename}'.")
             ocr = _get_ocr_engine()
-            img = np.array(Image.open(io.BytesIO(raw)).convert("RGB"))
             res, _ = ocr(img)
             if res:
                 all_texts.append("\n".join(line[1] for line in res))
+        else:
+            raise HTTPException(status_code=400, detail=f"Unsupported file type for '{f.filename}'.")
 
     combined = "\n".join(t for t in all_texts if t.strip()).strip()
     income, debt = _extract_income_debt(combined) if combined else (None, None)
@@ -528,7 +556,7 @@ def ntc_ocr(req: NTCOCRRequest):
     }
 
 
-@router.post("/ntc/assess")
+@router.post("/ntc/assess", dependencies=[Depends(require_employee)])
 def ntc_assess(req: NTCAssessRequest):
     """Assess a New-to-Credit (first-time card) applicant using income, debt obligations, and document text."""
     import re

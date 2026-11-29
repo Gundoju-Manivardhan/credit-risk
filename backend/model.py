@@ -75,9 +75,6 @@ def load_artifacts() -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
     if _MODELS is not None:
         return _MODELS, _SCORES, _META
 
-    # Always ensure the Kaggle XGBoost model is loaded as primary
-    kaggle_model = load_kaggle_xgboost_model()
-
     models_path = config.ARTIFACT_DIR / "models.joblib"
     scores_path = config.ARTIFACT_DIR / "scores.npz"
     meta_path = config.ARTIFACT_DIR / "meta.json"
@@ -87,8 +84,10 @@ def load_artifacts() -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
     else:
         _MODELS = {}
 
-    # Primary XGBoost model is the one from Kaggle
-    _MODELS["xgboost"] = kaggle_model
+    # Prefer the unified models.joblib["xgboost"] that matches scores.npz;
+    # fall back to Kaggle xgboost.json only if models.joblib has no xgboost entry.
+    if "xgboost" not in _MODELS:
+        _MODELS["xgboost"] = load_kaggle_xgboost_model()
 
     if scores_path.exists():
         _SCORES = dict(np.load(scores_path))
@@ -98,8 +97,7 @@ def load_artifacts() -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
     if meta_path.exists():
         _META = json.loads(meta_path.read_text(encoding="utf-8"))
     else:
-        # Fallback feature list from Kaggle model
-        booster_feats = kaggle_model.get_booster().feature_names
+        booster_feats = _MODELS["xgboost"].get_booster().feature_names
         _META = {"features": booster_feats}
 
     return _MODELS, _SCORES, _META
@@ -116,8 +114,6 @@ def is_model_available() -> bool:
 
 def get_model(name: str = "xgboost"):
     """Retrieve a specific trained model."""
-    if name == "xgboost":
-        return load_kaggle_xgboost_model()
     models, _, _ = load_artifacts()
     if name not in models:
         raise KeyError(

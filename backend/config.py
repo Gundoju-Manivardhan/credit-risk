@@ -33,6 +33,14 @@ _load_dotenv()
 # Server configuration
 PORT = int(os.getenv("PYTHON_PORT", "8000"))
 HOST = os.getenv("PYTHON_HOST", "0.0.0.0")
+CORS_ORIGINS = [
+    o.strip()
+    for o in os.getenv(
+        "CORS_ORIGINS",
+        "http://127.0.0.1:3000,http://localhost:3000,http://127.0.0.1:8000,http://localhost:8000",
+    ).split(",")
+    if o.strip()
+]
 
 # Database configuration (MySQL)
 MYSQL_HOST = os.getenv("MYSQL_HOST", "localhost")

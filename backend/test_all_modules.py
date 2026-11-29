@@ -251,14 +251,19 @@ class TestCreditRiskXBackend(unittest.TestCase):
 
     def test_10_api_endpoints(self):
         """Test FastAPI endpoints via TestClient."""
-        # 1. Health
+        import os
+        emp_key = os.getenv("EMPLOYEE_API_KEY", config.EMPLOYEE_API_KEY) or "test-emp-key"
+        os.environ["EMPLOYEE_API_KEY"] = emp_key
+        headers = {"X-Employee-Key": emp_key}
+
+        # 1. Health (public)
         res_health = self.client.get("/api/health")
         self.assertEqual(res_health.status_code, 200)
         self.assertEqual(res_health.json()["status"], "ok")
         self.assertTrue(res_health.json()["model_loaded"])
 
         # 2. Predict
-        res_predict = self.client.post("/api/predict", json={
+        res_predict = self.client.post("/api/predict", headers=headers, json={
             "LIMIT_BAL": 50000.0, "SEX": 2, "EDUCATION": 2, "MARRIAGE": 1, "AGE": 30,
             "PAY_0": 0, "PAY_2": 0, "PAY_3": 0, "PAY_4": 0, "PAY_5": 0, "PAY_6": 0,
             "BILL_AMT1": 5000.0, "BILL_AMT2": 5000.0, "BILL_AMT3": 5000.0,
@@ -317,7 +322,7 @@ class TestCreditRiskXBackend(unittest.TestCase):
             ],
             "threshold": 0.35,
         }
-        res_batch = self.client.post("/api/predict/batch", json=batch_payload)
+        res_batch = self.client.post("/api/predict/batch", headers=headers, json=batch_payload)
         self.assertEqual(res_batch.status_code, 200)
         b_json = res_batch.json()
         self.assertIn("table_predicted_default", b_json)

@@ -23,7 +23,7 @@ from model import get_feature_manifest, get_model
 
 class RawCustomerInput(BaseModel):
     """The 23 raw application features collected from the borrower."""
-    LIMIT_BAL: float = Field(..., description="Credit limit in NT dollars")
+    LIMIT_BAL: float = Field(..., gt=0, le=1e9, description="Credit limit in NT dollars (must be > 0)")
     SEX: int = Field(..., ge=1, le=2, description="1=Male, 2=Female")
     EDUCATION: int = Field(..., ge=0, le=6, description="1=Grad, 2=Uni, 3=HighSchool, 4=Other")
     MARRIAGE: int = Field(..., ge=0, le=3, description="1=Married, 2=Single, 3=Other")
@@ -48,6 +48,37 @@ class RawCustomerInput(BaseModel):
     PAY_AMT6: float = Field(..., ge=0, description="Amount paid in Month 6")
 
 
+def _validate_raw_bounds(data_dict: Dict[str, Any]) -> None:
+    """Enforce finite numeric values and domain bounds on raw credit features."""
+    for col in RAW_COLUMNS:
+        val = data_dict.get(col)
+        if val is None or isinstance(val, bool):
+            raise ValueError(f"Invalid or missing value for '{col}'.")
+        try:
+            fval = float(val)
+        except (TypeError, ValueError):
+            raise ValueError(f"Non-numeric value for '{col}'.")
+        if not np.isfinite(fval):
+            raise ValueError(f"Non-finite value (NaN/Inf) for '{col}'.")
+
+    if float(data_dict["LIMIT_BAL"]) <= 0:
+        raise ValueError("LIMIT_BAL must be greater than 0.")
+    if int(float(data_dict["SEX"])) not in (1, 2):
+        raise ValueError("SEX must be 1 (Male) or 2 (Female).")
+    if not (0 <= int(float(data_dict["EDUCATION"])) <= 6):
+        raise ValueError("EDUCATION must be between 0 and 6.")
+    if not (0 <= int(float(data_dict["MARRIAGE"])) <= 3):
+        raise ValueError("MARRIAGE must be between 0 and 3.")
+    if not (18 <= float(data_dict["AGE"]) <= 100):
+        raise ValueError("AGE must be between 18 and 100.")
+    for pcol in ("PAY_0", "PAY_2", "PAY_3", "PAY_4", "PAY_5", "PAY_6"):
+        if not (-2 <= float(data_dict[pcol]) <= 8):
+            raise ValueError(f"{pcol} must be between -2 and 8.")
+    for amtcol in ("PAY_AMT1", "PAY_AMT2", "PAY_AMT3", "PAY_AMT4", "PAY_AMT5", "PAY_AMT6"):
+        if float(data_dict[amtcol]) < 0:
+            raise ValueError(f"{amtcol} cannot be negative.")
+
+
 def validate_and_prepare_features(data: Union[Dict[str, Any], RawCustomerInput]) -> pd.DataFrame:
     """
     Validate incoming features and produce a single-row DataFrame
@@ -63,8 +94,17 @@ def validate_and_prepare_features(data: Union[Dict[str, Any], RawCustomerInput])
     has_all_43 = all(feat in data_dict for feat in manifest)
 
     if has_all_43:
-        # User supplied full feature set
-        row_df = pd.DataFrame([{f: float(data_dict[f]) for f in manifest}])
+        _validate_raw_bounds(data_dict)
+        parsed = {}
+        for f in manifest:
+            val = data_dict[f]
+            if val is None or isinstance(val, bool):
+                raise ValueError(f"Invalid value for feature '{f}'.")
+            fval = float(val)
+            if not np.isfinite(fval):
+                raise ValueError(f"Non-finite value (NaN/Inf) for feature '{f}'.")
+            parsed[f] = fval
+        row_df = pd.DataFrame([parsed])
         return row_df[manifest]
 
     # Otherwise verify raw 23 features are present
@@ -73,6 +113,8 @@ def validate_and_prepare_features(data: Union[Dict[str, Any], RawCustomerInput])
         raise ValueError(
             f"Missing required raw features: {missing_raw}. Must provide either the 23 raw columns or all 43 features."
         )
+
+    _validate_raw_bounds(data_dict)
 
     # Extract raw columns and clean categories (fold 0, 5, 6 -> 4 for education, 0 -> 3 for marriage)
     raw_df = pd.DataFrame([{col: float(data_dict[col]) for col in RAW_COLUMNS}])
@@ -182,6 +224,7 @@ def predict_batch_probabilities(
     for idx, rec in enumerate(records):
         try:
             imputed_rec, imputed_cols = _impute_record(rec)
+            _validate_raw_bounds(imputed_rec)
             if imputed_cols:
                 imputed_count += 1
                 if len(errors) < 10:

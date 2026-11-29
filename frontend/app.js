@@ -90,15 +90,17 @@ function setGauge(arcId, scoreId, score, dotId = null) {
 }
 
 async function apiGet(path, headers = {}) {
-  const res = await fetch(`${API}${path}`, { headers });
+  const auth = state.employeeKey ? { "X-Employee-Key": state.employeeKey } : {};
+  const res = await fetch(`${API}${path}`, { headers: { ...auth, ...headers } });
   if (!res.ok) throw new Error(`${path} failed (${res.status})`);
   return res.json();
 }
 
 async function apiPost(path, body, headers = {}) {
+  const auth = state.employeeKey ? { "X-Employee-Key": state.employeeKey } : {};
   const res = await fetch(`${API}${path}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...headers },
+    headers: { "Content-Type": "application/json", ...auth, ...headers },
     body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
