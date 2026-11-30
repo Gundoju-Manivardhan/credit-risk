@@ -794,6 +794,51 @@ function readRaw23FromForm() {
   return raw;
 }
 
+function expandQuickRowIfNeeded(rec) {
+  if (rec.utilization_latest === undefined || rec.PAY_0 !== undefined) return rec;
+  const limit = Number(rec.LIMIT_BAL || 0);
+  if (!(limit > 0)) return rec;
+  const normUtil = (v) => (Number(v) > 2 ? Number(v) / 100 : Number(v));
+  const utilLatest = Math.max(0, normUtil(rec.utilization_latest || 0));
+  const utilMean = Math.max(0, normUtil(rec.utilization_mean_6m ?? utilLatest));
+  const recentLate3 = Math.min(3, Math.max(0, Math.round(Number(rec.recent_late_month_count_3m || 0))));
+  const severeLate6 = Math.min(6, Math.max(0, Math.round(Number(rec.severe_late_month_count_6m || 0))));
+  const activePay6 = Math.min(6, Math.max(0, Math.round(Number(rec.payment_active_months_6m ?? 6))));
+  const consecLate = Math.min(6, Math.max(0, Math.round(Number(rec.consecutive_recent_late_months || 0))));
+
+  const billLatest = Math.round(limit * utilLatest);
+  const billPrev = Math.max(0, Math.round(limit * ((6 * utilMean - utilLatest) / 5)));
+  const statuses = [0, 0, 0, 0, 0, 0];
+  for (let i = 0; i < consecLate; i++) statuses[i] = 1;
+  let rem3 = Math.max(0, recentLate3 - Math.min(3, consecLate));
+  for (let i = 0; i < 3 && rem3 > 0; i++) {
+    if (statuses[i] === 0) { statuses[i] = 1; rem3--; }
+  }
+  let remSev = severeLate6;
+  for (let i = 0; i < 6 && remSev > 0; i++) {
+    if (statuses[i] > 0 || i >= 3) { statuses[i] = 2; remSev--; }
+  }
+  if (consecLate === 0 && recentLate3 === 0 && severeLate6 === 0 && activePay6 === 6) {
+    for (let i = 0; i < 6; i++) statuses[i] = -1;
+  }
+
+  const out = {
+    ...rec,
+    LIMIT_BAL: limit,
+    SEX: Number(rec.SEX || 2),
+    EDUCATION: Number(rec.EDUCATION || 2),
+    MARRIAGE: Number(rec.MARRIAGE || 1),
+    AGE: Number(rec.AGE || 30),
+  };
+  PAY_KEYS.forEach((k, i) => {
+    const bill = i === 0 ? billLatest : billPrev;
+    out[k] = statuses[i];
+    out[`BILL_AMT${i + 1}`] = bill;
+    out[`PAY_AMT${i + 1}`] = i < activePay6 ? Math.max(500, Math.round(bill * 0.2)) : 0;
+  });
+  return out;
+}
+
 function slope6(arrOldToNew) {
   const n = arrOldToNew.length;
   const meanX = (n - 1) / 2;
@@ -885,7 +930,8 @@ async function runBulkPrediction(records, sourceName = "uploaded.csv") {
   document.getElementById("bulk-status-text").textContent = `Scoring ${records.length} rows with XGBoost...`;
 
   try {
-    const res = await apiPost("/predict/batch", { records, source_name: sourceName });
+    const preparedRecords = records.map(expandQuickRowIfNeeded);
+    const res = await apiPost("/predict/batch", { records: preparedRecords, source_name: sourceName });
     const defList = (res.table_predicted_default || []).map((r, i) => normalizeApplicant(r, i));
     const nonDefList = (res.table_predicted_non_default || []).map((r, i) => normalizeApplicant(r, defList.length + i));
     state.applicants = [...defList, ...nonDefList];
@@ -1752,7 +1798,30 @@ async function init() {
         showToast("CSV file has no data rows.", "error");
         return;
       }
-      scoreCustom23(rows[0]);
+      const row = rows[0];
+      if (row.utilization_latest !== undefined && row.PAY_0 === undefined) {
+        if (row.email) document.getElementById("in-EMAIL").value = row.email;
+        if (row.LIMIT_BAL != null) document.getElementById("in-LIMIT_BAL").value = row.LIMIT_BAL;
+        if (row.AGE != null) document.getElementById("in-AGE").value = row.AGE;
+        if (row.MARRIAGE != null) document.getElementById("in-MARRIAGE").value = String(row.MARRIAGE);
+        if (row.SEX != null) document.getElementById("in-SEX").value = String(row.SEX);
+        document.getElementById("in-UTIL_LATEST").value = row.utilization_latest;
+        document.getElementById("in-UTIL_MEAN_6M").value = row.utilization_mean_6m ?? row.utilization_latest;
+        document.getElementById("in-RECENT_LATE_3M").value = row.recent_late_month_count_3m ?? 0;
+        document.getElementById("in-SEVERE_LATE_6M").value = row.severe_late_month_count_6m ?? 0;
+        document.getElementById("in-ACTIVE_PAY_6M").value = row.payment_active_months_6m ?? 6;
+        document.getElementById("in-CONSEC_LATE").value = row.consecutive_recent_late_months ?? 0;
+        try {
+          const payload = readRaw23FromForm();
+          payload.customer_name = row.customer_name || "Custom Applicant";
+          payload.email = row.email || "";
+          scoreCustom23(payload);
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      } else {
+        scoreCustom23(row);
+      }
       e.target.value = "";
     };
     reader.readAsText(file);
