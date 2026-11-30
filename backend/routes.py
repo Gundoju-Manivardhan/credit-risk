@@ -574,10 +574,30 @@ def ntc_ocr(req: NTCOCRRequest):
     }
 
 
+_NTC_MODEL = None
+_NTC_META: Dict[str, Any] = {}
+
+
+def _get_ntc_model():
+    global _NTC_MODEL, _NTC_META
+    if _NTC_MODEL is None:
+        import json
+        import joblib
+
+        model_path = config.ARTIFACT_DIR / "ntc_model.joblib"
+        meta_path = config.ARTIFACT_DIR / "ntc_meta.json"
+        if model_path.exists():
+            _NTC_MODEL = joblib.load(model_path)
+        if meta_path.exists():
+            _NTC_META = json.loads(meta_path.read_text(encoding="utf-8"))
+    return _NTC_MODEL, _NTC_META
+
+
 @router.post("/ntc/assess", dependencies=[Depends(require_employee)])
 def ntc_assess(req: NTCAssessRequest):
-    """Assess a New-to-Credit (first-time card) applicant using income, debt obligations, and document text."""
+    """Assess a New-to-Credit (first-time card) applicant using the trained NTC XGBoost model and document text."""
     import re
+    import numpy as np
 
     income = req.monthly_income
     debt = req.existing_monthly_debt
@@ -600,19 +620,28 @@ def ntc_assess(req: NTCAssessRequest):
     dti = debt / income
     disposable = max(0.0, income - debt)
     emp_factor = 1.0 if req.employment_type == "salaried" else (0.85 if req.employment_type == "self_employed" else 0.5)
+    emp_code = 2 if req.employment_type == "salaried" else (1 if req.employment_type == "self_employed" else 0)
+    docs_count = len(req.documents_provided)
 
-    if dti > 0.50 or disposable < 8000:
+    ntc_model, ntc_meta = _get_ntc_model()
+    if ntc_model is not None:
+        X = np.array([[float(req.age), float(emp_code), float(income), float(debt), float(dti), float(disposable), float(docs_count)]])
+        default_prob = float(ntc_model.predict_proba(X)[0][1])
+    else:
+        default_prob = min(0.95, max(0.05, 0.15 + dti * 0.65 - docs_count * 0.03))
+
+    if default_prob >= 0.45 or dti > 0.50 or disposable < 8000:
         risk = "HIGH"
         starter_limit = 10000
-        action = "High Debt-to-Income for a first-time borrower. Recommend Secured Card only (₹ 10,000 limit) or Decline."
-    elif dti > 0.30:
+        action = "High predicted default risk / DTI for a first-time borrower. Recommend Secured Card only (₹ 10,000 limit) or Decline."
+    elif default_prob >= 0.25 or dti > 0.30:
         risk = "MEDIUM"
         starter_limit = int(min(50000, max(15000, round((disposable * 1.2 * emp_factor) / 1000) * 1000)))
-        action = "Moderate DTI. Approve with conservative New-to-Credit starter limit and review after 6 months of on-time payments."
+        action = "Moderate NTC risk profile. Approve with conservative New-to-Credit starter limit and review after 6 months of on-time payments."
     else:
         risk = "LOW"
         starter_limit = int(min(75000, max(20000, round((disposable * 1.8 * emp_factor) / 1000) * 1000)))
-        action = "Healthy income-to-debt profile. Approve with initial New-to-Credit starter limit; eligible for limit upgrade after 6 months."
+        action = "Healthy NTC ML & cash-flow profile. Approve with initial New-to-Credit starter limit; eligible for limit upgrade after 6 months."
 
     names_lower = " ".join(d.lower() for d in req.documents_provided)
     missing_docs: List[str] = []
@@ -622,7 +651,6 @@ def ntc_assess(req: NTCAssessRequest):
         missing_docs.append("Income Proof (Payslip / ITR)")
     if not any(k in names_lower for k in ("bank", "statement")):
         missing_docs.append("6-Month Bank Statement")
-    docs_count = len(req.documents_provided)
 
     return {
         "applicant_type": "NEW_TO_CREDIT",
@@ -632,6 +660,9 @@ def ntc_assess(req: NTCAssessRequest):
         "existing_monthly_debt": debt,
         "disposable_income": round(disposable, 2),
         "dti_pct": round(dti * 100, 1),
+        "default_probability": round(default_prob, 4),
+        "ntc_model_used": ntc_meta.get("model_name", "ntc_random_forest_v1.0") if ntc_model is not None else "heuristic_fallback",
+        "ntc_model_roc_auc": ntc_meta.get("roc_auc"),
         "risk_classification": risk,
         "starter_credit_limit": starter_limit,
         "recommended_action": action,

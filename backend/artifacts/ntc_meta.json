@@ -1,0 +1,16 @@
+{
+  "model_name": "ntc_random_forest_v1.0",
+  "features": [
+    "age",
+    "employment_code",
+    "monthly_income",
+    "existing_monthly_debt",
+    "dti_ratio",
+    "disposable_income",
+    "docs_verified_count"
+  ],
+  "dataset_rows": 5000,
+  "default_rate": 0.1286,
+  "roc_auc": 0.6953,
+  "pr_auc": 0.311
+}

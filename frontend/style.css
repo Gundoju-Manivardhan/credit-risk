@@ -43,7 +43,13 @@ html, body, * {
 
 body {
   font-family: "Inter", system-ui, -apple-system, sans-serif;
-  background: radial-gradient(circle at top right, #1b1710 0%, var(--bg) 48%);
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(circle at 85% 8%, rgba(244, 205, 104, 0.14) 0%, transparent 38%),
+    radial-gradient(circle at 18% 92%, rgba(56, 189, 248, 0.08) 0%, transparent 36%),
+    linear-gradient(rgba(244, 205, 104, 0.025) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(244, 205, 104, 0.025) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 44px 44px, 44px 44px;
   color: var(--text);
   min-height: 100vh;
   font-size: 14px;
@@ -301,16 +307,25 @@ body {
 
 /* Cards */
 .card {
-  background: linear-gradient(180deg, rgba(22, 26, 36, 0.96) 0%, rgba(14, 17, 24, 0.98) 100%);
-  border: 1px solid var(--border);
-  border-top-color: rgba(244, 205, 104, 0.34);
+  position: relative;
+  background: linear-gradient(165deg, rgba(24, 29, 42, 0.92) 0%, rgba(12, 15, 22, 0.96) 100%);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(212, 168, 67, 0.24);
+  border-top-color: rgba(244, 205, 104, 0.42);
   border-radius: var(--radius);
   padding: 16px 18px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
 }
 .card:hover {
-  border-color: rgba(244, 205, 104, 0.36);
+  border-color: rgba(244, 205, 104, 0.45);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55), 0 0 22px rgba(244, 205, 104, 0.08);
+}
+
+.ntc-result-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
 }
 
 .dash-mix-grid {
@@ -1049,12 +1064,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
   background: var(--card-2);
   border-left: 3px solid var(--gold-1);
   line-height: 1.5;
-}
-
-.ntc-result-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
 }
 
 @media (max-width: 1120px) {

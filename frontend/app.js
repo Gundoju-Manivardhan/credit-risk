@@ -32,7 +32,7 @@ const state = {
   emailTab: "pending",
   emailSelectedIds: new Set(),
   emailLogs: [],
-  employeeKey: sessionStorage.getItem("abhaya_emp_key") || "",
+  employeeKey: localStorage.getItem("abhaya_emp_key") || "",
   charts: { single: null, singleUtil: null, cost: null, pr: null, dashRisk: null, dashExposure: null, dashScoreDist: null },
 };
 
@@ -1506,7 +1506,7 @@ async function init() {
 
   document.getElementById("logout-btn").addEventListener("click", () => {
     state.employeeKey = "";
-    sessionStorage.removeItem("abhaya_emp_key");
+    localStorage.removeItem("abhaya_emp_key");
     document.getElementById("settings-emp-key").value = "";
     state.emailLogs = [];
     renderEmailLogs();
@@ -1523,7 +1523,7 @@ async function init() {
   document.getElementById("save-emp-key-btn").addEventListener("click", async () => {
     state.employeeKey = keyInput.value.trim();
     if (!state.employeeKey) {
-      sessionStorage.removeItem("abhaya_emp_key");
+      localStorage.removeItem("abhaya_emp_key");
       empLabel.textContent = "Employee";
       document.getElementById("settings-key-msg").textContent = "Employee API key cleared.";
       showToast("Employee key cleared.", "info");
@@ -1533,7 +1533,7 @@ async function init() {
     }
     const ok = await loadEmailLogs();
     if (ok) {
-      sessionStorage.setItem("abhaya_emp_key", state.employeeKey);
+      localStorage.setItem("abhaya_emp_key", state.employeeKey);
       empLabel.textContent = "Employee (Verified)";
       document.getElementById("settings-key-msg").textContent = "Employee API key verified and saved.";
       showToast("Employee key verified.", "success");
@@ -1542,7 +1542,7 @@ async function init() {
       renderDashboard();
       renderBulkView();
     } else {
-      sessionStorage.removeItem("abhaya_emp_key");
+      localStorage.removeItem("abhaya_emp_key");
       state.employeeKey = "";
       empLabel.textContent = "Employee";
       document.getElementById("settings-key-msg").textContent = "Invalid Employee API key (401 Unauthorized).";
@@ -1735,12 +1735,19 @@ async function init() {
         extracted_text: docText || null,
       });
       latestNtcRes = res;
+      const probEl = document.getElementById("ntc-res-prob");
+      if (probEl) {
+        probEl.textContent = res.default_probability != null
+          ? `${(res.default_probability * 100).toFixed(1)}%`
+          : "--";
+      }
       document.getElementById("ntc-res-dti").textContent = `${res.dti_pct}%`;
       document.getElementById("ntc-res-disp").textContent = fmtINR(res.disposable_income);
       document.getElementById("ntc-res-limit").textContent = fmtINR(res.starter_credit_limit);
       document.getElementById("ntc-res-risk").innerHTML = `<span class="pill ${riskPillClass(res.risk_classification)}">${esc(res.risk_classification)}</span>`;
+      const modelTag = res.ntc_model_used ? ` [${res.ntc_model_used}${res.ntc_model_roc_auc ? `, AUC ${res.ntc_model_roc_auc}` : ""}]` : "";
       document.getElementById("ntc-res-action").textContent =
-        `${res.recommended_action}${res.missing_documents.length ? ` Missing docs: ${res.missing_documents.join(", ")}.` : ""}`;
+        `${res.recommended_action}${modelTag}${res.missing_documents.length ? ` Missing docs: ${res.missing_documents.join(", ")}.` : ""}`;
       showToast(`NTC Starter Limit: ${fmtINR(res.starter_credit_limit)} (${res.risk_classification})`, "success");
     } catch (err) {
       showToast(err.message, "error");
