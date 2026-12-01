@@ -135,7 +135,7 @@ def get_client() -> Optional[pymysql.connections.Connection]:
             "port": config.MYSQL_PORT,
             "user": config.MYSQL_USER,
             "password": config.MYSQL_PASSWORD,
-            "connect_timeout": 4,
+            "connect_timeout": 10,
             "read_timeout": 10,
             "write_timeout": 10,
             "autocommit": True,
@@ -143,7 +143,9 @@ def get_client() -> Optional[pymysql.connections.Connection]:
             "cursorclass": DictCursor,
         }
         if getattr(config, "MYSQL_SSL", False):
-            connect_kwargs["ssl"] = {"ssl": {}}
+            import ssl
+            ssl_ctx = ssl.create_default_context()
+            connect_kwargs["ssl"] = ssl_ctx
         _client = pymysql.connect(**connect_kwargs)
         _ensure_schema(_client)
         logger.info(
