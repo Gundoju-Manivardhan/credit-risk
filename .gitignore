@@ -28,8 +28,10 @@ wheels/
 .installed.cfg
 *.egg
 
-# IDEs
+# IDEs & Agents
 .idea/
 .vscode/
+.agent/
+.agents/
 *.swp
 *.swo
