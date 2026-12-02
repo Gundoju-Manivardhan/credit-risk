@@ -372,6 +372,24 @@ class EmailService:
             }
             self._record_email_log(result)
             return result
+        except urllib.error.HTTPError as exc:
+            err_detail = ""
+            try:
+                body = json.loads(exc.read().decode("utf-8", errors="replace"))
+                err_detail = str(body.get("message") or body.get("error") or "")[:180]
+            except Exception:
+                err_detail = ""
+            logger.error("Resend HTTP %s for event=%s: %s", exc.code, event_type, err_detail)
+            result = {
+                "success": False,
+                "status": "failed",
+                "event_type": event_type,
+                "recipient": rcpt_or_err,
+                "message": f"Resend HTTP {exc.code}" + (f": {err_detail}" if err_detail else ""),
+                "idempotency_key": idempotency_key,
+            }
+            self._record_email_log(result)
+            return result
         except Exception as exc:
             # Never log or return raw SMTP/API credentials
             logger.error("Email send failed for event=%s: %s", event_type, type(exc).__name__)
