@@ -5,11 +5,14 @@ email templates, duplicate notification prevention, and resilient error handling
 """
 from email.message import EmailMessage
 import html
+import json
 import logging
 import os
 import re
 import smtplib
 from typing import Any, Dict, List, Optional, Tuple
+import urllib.error
+import urllib.request
 
 import config
 
@@ -37,8 +40,18 @@ def get_email_credentials() -> Tuple[str, str]:
     return user, password
 
 
+def get_resend_config() -> Tuple[str, str]:
+    """Read RESEND_API_KEY and optional RESEND_FROM sender address."""
+    api_key = os.getenv("RESEND_API_KEY", "").strip()
+    sender = os.getenv("RESEND_FROM", "onboarding@resend.dev").strip() or "onboarding@resend.dev"
+    return api_key, sender
+
+
 def validate_smtp_env() -> Tuple[bool, str]:
-    """Verify required SMTP environment variables are configured."""
+    """Verify Resend HTTPS API or required SMTP environment variables are configured."""
+    resend_key, _ = get_resend_config()
+    if resend_key:
+        return True, "Resend HTTPS API configured."
     user, password = get_email_credentials()
     if not user:
         return False, "EMAIL_USER environment variable is not configured."
@@ -312,20 +325,43 @@ class EmailService:
                 "idempotency_key": idempotency_key,
             }
 
-        sender_user, _ = get_email_credentials()
+        resend_key, resend_from = get_resend_config()
         from_name = os.getenv("EMAIL_FROM_NAME", config.EMAIL_FROM_NAME).strip() or "CreditRisk-X"
 
-        msg = EmailMessage()
-        msg["Subject"] = subject
-        msg["From"] = f"{from_name} <{sender_user}>"
-        msg["To"] = rcpt_or_err
-        msg.set_content(text_body)
-        if html_body:
-            msg.add_alternative(html_body, subtype="html")
-
         try:
-            with self.create_transporter() as server:
-                server.send_message(msg)
+            if resend_key:
+                payload = {
+                    "from": f"{from_name} <{resend_from}>",
+                    "to": [rcpt_or_err],
+                    "subject": subject,
+                    "text": text_body,
+                }
+                if html_body:
+                    payload["html"] = html_body
+                req = urllib.request.Request(
+                    "https://api.resend.com/emails",
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={
+                        "Authorization": f"Bearer {resend_key}",
+                        "Content-Type": "application/json",
+                        "User-Agent": "Abhaya-CreditRisk/1.0",
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    if resp.status >= 400:
+                        raise RuntimeError(f"Resend HTTP {resp.status}")
+            else:
+                sender_user, _ = get_email_credentials()
+                msg = EmailMessage()
+                msg["Subject"] = subject
+                msg["From"] = f"{from_name} <{sender_user}>"
+                msg["To"] = rcpt_or_err
+                msg.set_content(text_body)
+                if html_body:
+                    msg.add_alternative(html_body, subtype="html")
+                with self.create_transporter() as server:
+                    server.send_message(msg)
             result = {
                 "success": True,
                 "status": "sent",
@@ -337,14 +373,14 @@ class EmailService:
             self._record_email_log(result)
             return result
         except Exception as exc:
-            # Never log or return raw SMTP credentials
-            logger.error("SMTP send failed for event=%s: %s", event_type, type(exc).__name__)
+            # Never log or return raw SMTP/API credentials
+            logger.error("Email send failed for event=%s: %s", event_type, type(exc).__name__)
             result = {
                 "success": False,
                 "status": "failed",
                 "event_type": event_type,
                 "recipient": rcpt_or_err,
-                "message": f"SMTP delivery failed: {type(exc).__name__}",
+                "message": f"Email delivery failed: {type(exc).__name__}",
                 "idempotency_key": idempotency_key,
             }
             self._record_email_log(result)

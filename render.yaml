@@ -32,6 +32,10 @@ services:
         value: "587"
       - key: EMPLOYEE_REVIEW_EMAIL
         sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: RESEND_FROM
+        value: onboarding@resend.dev
       - key: AUTH_SECRET
         generateValue: true
       - key: EMPLOYEE_API_KEY
