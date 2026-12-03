@@ -35,3 +35,8 @@ wheels/
 .agents/
 *.swp
 *.swo
+
+# Database backups
+backend/backups/
+*.json.gz
+*.sha256

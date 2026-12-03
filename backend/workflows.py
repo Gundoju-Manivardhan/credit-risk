@@ -1,5 +1,6 @@
 """Authenticated Customer, Application, and Email Notification Workflows."""
 import base64
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
@@ -7,7 +8,7 @@ import os
 import secrets
 import time
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
 import config
@@ -16,6 +17,7 @@ import decision
 from email_service import EmailService, validate_email_address, validate_smtp_env
 from model import is_model_available
 import prediction
+import security
 
 workflow_router = APIRouter(tags=["Workflows & Email Automation"])
 email_service = EmailService(log_store=database)
@@ -55,13 +57,25 @@ def _verify_password(password: str, stored_hash: str) -> bool:
     return hmac.compare_digest(actual, expected_hex)
 
 
-def _create_token(email: str, role: str, name: str, ttl_seconds: int = 86400) -> str:
-    payload = {
+def _create_token(
+    email: str,
+    role: str,
+    name: str,
+    ttl_seconds: int = 86400,
+    user_id: Optional[str] = None,
+    extra: Optional[Dict[str, Any]] = None,
+) -> str:
+    payload: Dict[str, Any] = {
         "sub": email.lower(),
         "role": role,
         "name": name,
+        "jti": secrets.token_hex(12),
         "exp": int(time.time()) + ttl_seconds,
     }
+    if user_id:
+        payload["user_id"] = user_id
+    if extra:
+        payload.update(extra)
     raw = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode("utf-8")).decode("ascii")
     sig = hmac.new(config.AUTH_SECRET.encode("utf-8"), raw.encode("ascii"), hashlib.sha256).hexdigest()
     return f"{raw}.{sig}"
@@ -80,7 +94,29 @@ def _decode_token(token: str) -> Dict[str, Any]:
         raise HTTPException(status_code=401, detail="Malformed authentication token.")
     if payload.get("exp", 0) < int(time.time()):
         raise HTTPException(status_code=401, detail="Authentication token has expired.")
+    jti = payload.get("jti")
+    if jti and database.is_token_revoked(jti):
+        raise HTTPException(status_code=401, detail="Authentication token has been revoked.")
     return payload
+
+
+def _serialize_user(user: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "user_id": user.get("user_id"),
+        "name": user.get("name"),
+        "email": user.get("email"),
+        "role": user.get("role", "customer"),
+        "email_verified": bool(user.get("email_verified", False)),
+        "onboarding_completed": bool(user.get("onboarding_completed", False)),
+    }
+
+
+def _utc_now_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _hash_token(raw_token: str) -> str:
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
 def get_current_user(
@@ -90,6 +126,23 @@ def get_current_user(
         raise HTTPException(status_code=401, detail="Authentication required.")
     token = authorization.split(" ", 1)[1].strip()
     return _decode_token(token)
+
+
+def get_current_user_or_employee(
+    authorization: Optional[str] = Header(default=None),
+    x_employee_key: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    configured_key = os.getenv("EMPLOYEE_API_KEY", config.EMPLOYEE_API_KEY).strip()
+    if configured_key and x_employee_key and hmac.compare_digest(x_employee_key, configured_key):
+        return {
+            "sub": "employee-api",
+            "role": "employee",
+            "name": "Risk Officer",
+            "user_id": "EMP-API",
+        }
+    if authorization and authorization.lower().startswith("bearer "):
+        return _decode_token(authorization.split(" ", 1)[1].strip())
+    raise HTTPException(status_code=401, detail="Authentication required.")
 
 
 def require_employee(
@@ -124,11 +177,43 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class EmployeeSessionRequest(BaseModel):
+    employee_key: str = Field(..., min_length=1, max_length=256)
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: str
+
+
+class ResetPasswordRequest(BaseModel):
+    email: str
+    token: str = Field(..., min_length=1, max_length=256)
+    new_password: str = Field(..., min_length=6, max_length=128)
+
+
+class ResendVerificationRequest(BaseModel):
+    email: Optional[str] = None
+
+
+class VerifyEmailRequest(BaseModel):
+    email: str
+    token: str = Field(..., min_length=1, max_length=256)
+
+
+class OnboardingRequest(BaseModel):
+    completed: bool = True
+
+
+class DeleteAccountRequest(BaseModel):
+    password: str = Field(..., min_length=1, max_length=128)
+    confirmation: str = Field(..., min_length=1, max_length=32)
+
+
 class ApplicationSubmitRequest(BaseModel):
     # Note: any email field sent by frontend is intentionally ignored;
     # the authenticated user's email from the token is always used.
     customer_features: Optional[Dict[str, Any]] = None
-    threshold: Optional[float] = None
+    threshold: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     notes: Optional[str] = Field(default=None, max_length=500)
 
 
@@ -158,7 +243,11 @@ class SendNotificationRequest(BaseModel):
 # ---------------------------------------------------------------------------
 # Auth Endpoints
 # ---------------------------------------------------------------------------
-@workflow_router.post("/auth/register", status_code=201)
+@workflow_router.post(
+    "/auth/register",
+    status_code=201,
+    dependencies=[Depends(security.rate_limit_auth)],
+)
 def register_customer(req: RegisterRequest):
     valid, email_or_err = validate_email_address(req.email)
     if not valid:
@@ -170,6 +259,8 @@ def register_customer(req: RegisterRequest):
         "email": email_or_err.lower(),
         "password_hash": _hash_password(req.password),
         "role": "customer",
+        "email_verified": False,
+        "onboarding_completed": False,
     }
     try:
         saved = database.create_user(user_doc)
@@ -184,21 +275,45 @@ def register_customer(req: RegisterRequest):
         idempotency_key=f"registration:{saved['email']}",
     )
 
-    token = _create_token(saved["email"], saved["role"], saved["name"])
+    # Issue single-use 24h email verification token (non-blocking if SMTP unconfigured)
+    raw_verify_token = secrets.token_urlsafe(24)
+    verify_hash = _hash_token(raw_verify_token)
+    database.create_auth_token(
+        email=saved["email"],
+        user_id=saved["user_id"],
+        purpose="email_verify",
+        token_hash=verify_hash,
+        expires_at=_utc_now_naive() + timedelta(hours=24),
+    )
+    verify_res = email_service.send_event_email(
+        event_type="email_verification",
+        to_email=saved["email"],
+        context={
+            "customer_name": saved["name"],
+            "verification_token": raw_verify_token,
+        },
+        idempotency_key=f"email_verification:{saved['email']}:{verify_hash[:12]}",
+    )
+
+    token = _create_token(
+        saved["email"],
+        saved["role"],
+        saved["name"],
+        user_id=saved["user_id"],
+    )
     return {
         "access_token": token,
         "token_type": "bearer",
-        "user": {
-            "user_id": saved["user_id"],
-            "name": saved["name"],
-            "email": saved["email"],
-            "role": saved["role"],
-        },
+        "user": _serialize_user(saved),
         "email_notification": email_res,
+        "verification_notification": verify_res,
     }
 
 
-@workflow_router.post("/auth/login")
+@workflow_router.post(
+    "/auth/login",
+    dependencies=[Depends(security.rate_limit_auth)],
+)
 def login_user(req: LoginRequest):
     valid, email_or_err = validate_email_address(req.email)
     if not valid:
@@ -208,17 +323,316 @@ def login_user(req: LoginRequest):
     if not user or not _verify_password(req.password, user.get("password_hash", "")):
         raise HTTPException(status_code=401, detail="Invalid email or password.")
 
-    token = _create_token(user["email"], user.get("role", "customer"), user.get("name", "Customer"))
+    token = _create_token(
+        user["email"],
+        user.get("role", "customer"),
+        user.get("name", "Customer"),
+        user_id=user.get("user_id"),
+    )
     return {
         "access_token": token,
         "token_type": "bearer",
-        "user": {
-            "user_id": user.get("user_id"),
-            "name": user.get("name"),
-            "email": user["email"],
-            "role": user.get("role", "customer"),
-        },
+        "user": _serialize_user(user),
     }
+
+
+@workflow_router.get("/auth/me")
+def get_me(current_user: Dict[str, Any] = Depends(get_current_user)):
+    if current_user.get("auth_type") == "employee_session":
+        return {
+            "user": {
+                "user_id": current_user.get("user_id", "EMP-SESSION"),
+                "name": current_user.get("name", "Risk Officer"),
+                "email": current_user["sub"],
+                "role": current_user.get("role", "employee"),
+                "email_verified": True,
+                "onboarding_completed": True,
+            }
+        }
+    db_user = database.get_user_by_email(current_user["sub"])
+    if not db_user:
+        raise HTTPException(status_code=401, detail="User account no longer exists.")
+    return {"user": _serialize_user(db_user)}
+
+
+@workflow_router.post("/auth/logout")
+def logout_user(current_user: Dict[str, Any] = Depends(get_current_user)):
+    jti = current_user.get("jti")
+    exp = int(current_user.get("exp", int(time.time()) + 86400))
+    if jti:
+        database.revoke_token(jti, exp)
+    return {"logged_out": True}
+
+
+@workflow_router.post(
+    "/auth/employee-session",
+    dependencies=[Depends(security.rate_limit_auth)],
+)
+def create_employee_session(req: EmployeeSessionRequest):
+    configured_key = os.getenv("EMPLOYEE_API_KEY", config.EMPLOYEE_API_KEY).strip()
+    provided_key = req.employee_key.strip()
+    if not configured_key or not hmac.compare_digest(provided_key, configured_key):
+        raise HTTPException(status_code=401, detail="Invalid or unconfigured employee access key.")
+
+    emp_email = "employee@abhaya.local"
+    emp_user = {
+        "user_id": "EMP-SESSION",
+        "name": "Risk Officer",
+        "email": emp_email,
+        "role": "employee",
+        "email_verified": True,
+        "onboarding_completed": True,
+    }
+    token = _create_token(
+        email=emp_email,
+        role="employee",
+        name="Risk Officer",
+        ttl_seconds=28800,
+        user_id="EMP-SESSION",
+        extra={"auth_type": "employee_session"},
+    )
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": emp_user,
+    }
+
+
+@workflow_router.post(
+    "/auth/forgot-password",
+    dependencies=[Depends(security.rate_limit_auth)],
+)
+def forgot_password(req: ForgotPasswordRequest):
+    valid, email_or_err = validate_email_address(req.email)
+    if not valid:
+        raise HTTPException(status_code=400, detail=email_or_err)
+
+    user = database.get_user_by_email(email_or_err.lower())
+    if user:
+        raw_reset_token = secrets.token_urlsafe(24)
+        reset_hash = _hash_token(raw_reset_token)
+        database.create_auth_token(
+            email=user["email"],
+            user_id=user["user_id"],
+            purpose="password_reset",
+            token_hash=reset_hash,
+            expires_at=_utc_now_naive() + timedelta(minutes=15),
+        )
+        email_service.send_event_email(
+            event_type="password_reset",
+            to_email=user["email"],
+            context={
+                "customer_name": user.get("name", "Customer"),
+                "reset_token": raw_reset_token,
+            },
+            idempotency_key=f"password_reset:{user['email']}:{reset_hash[:12]}",
+        )
+
+    return {
+        "sent": True,
+        "message": "If an account exists for that email, a password reset code has been sent.",
+    }
+
+
+@workflow_router.post(
+    "/auth/reset-password",
+    dependencies=[Depends(security.rate_limit_auth)],
+)
+def reset_password(req: ResetPasswordRequest):
+    valid, email_or_err = validate_email_address(req.email)
+    if not valid:
+        raise HTTPException(status_code=400, detail=email_or_err)
+
+    norm_email = email_or_err.lower()
+    token_hash = _hash_token(req.token.strip())
+    if not database.consume_auth_token(norm_email, "password_reset", token_hash):
+        raise HTTPException(status_code=400, detail="Invalid or expired password reset token.")
+
+    updated = database.update_user_password(norm_email, _hash_password(req.new_password))
+    if not updated:
+        raise HTTPException(status_code=400, detail="Account could not be updated.")
+
+    return {"reset": True, "message": "Password updated successfully."}
+
+
+@workflow_router.post(
+    "/auth/resend-verification",
+    dependencies=[Depends(security.rate_limit_auth)],
+)
+def resend_verification(
+    req: Optional[ResendVerificationRequest] = Body(default=None),
+    authorization: Optional[str] = Header(default=None),
+):
+    authenticated = False
+    target_email: Optional[str] = None
+
+    if authorization and authorization.lower().startswith("bearer "):
+        current = _decode_token(authorization.split(" ", 1)[1].strip())
+        target_email = current["sub"]
+        authenticated = True
+    elif req and req.email:
+        valid, email_or_err = validate_email_address(req.email)
+        if not valid:
+            raise HTTPException(status_code=400, detail=email_or_err)
+        target_email = email_or_err.lower()
+    else:
+        raise HTTPException(status_code=400, detail="Email address is required.")
+
+    db_user = database.get_user_by_email(target_email)
+    if authenticated:
+        if not db_user:
+            raise HTTPException(status_code=404, detail="User account not found.")
+        if db_user.get("email_verified"):
+            return {
+                "sent": False,
+                "status": "already_verified",
+                "message": "Email address is already verified.",
+            }
+        raw_verify_token = secrets.token_urlsafe(24)
+        verify_hash = _hash_token(raw_verify_token)
+        database.create_auth_token(
+            email=db_user["email"],
+            user_id=db_user["user_id"],
+            purpose="email_verify",
+            token_hash=verify_hash,
+            expires_at=_utc_now_naive() + timedelta(hours=24),
+        )
+        res = email_service.send_event_email(
+            event_type="email_verification",
+            to_email=db_user["email"],
+            context={
+                "customer_name": db_user.get("name", "Customer"),
+                "verification_token": raw_verify_token,
+            },
+            idempotency_key=f"email_verification:{db_user['email']}:{verify_hash[:12]}",
+        )
+        return {
+            "sent": bool(res.get("success")),
+            "status": res.get("status", "unknown"),
+            "message": res.get("message", "Verification email processed."),
+        }
+
+    if db_user and not db_user.get("email_verified"):
+        raw_verify_token = secrets.token_urlsafe(24)
+        verify_hash = _hash_token(raw_verify_token)
+        database.create_auth_token(
+            email=db_user["email"],
+            user_id=db_user["user_id"],
+            purpose="email_verify",
+            token_hash=verify_hash,
+            expires_at=_utc_now_naive() + timedelta(hours=24),
+        )
+        email_service.send_event_email(
+            event_type="email_verification",
+            to_email=db_user["email"],
+            context={
+                "customer_name": db_user.get("name", "Customer"),
+                "verification_token": raw_verify_token,
+            },
+            idempotency_key=f"email_verification:{db_user['email']}:{verify_hash[:12]}",
+        )
+
+    return {
+        "sent": True,
+        "message": "If an unverified account exists for that email, a verification code has been sent.",
+    }
+
+
+def _verify_email_token(email: str, token: str) -> Dict[str, Any]:
+    valid, email_or_err = validate_email_address(email)
+    if not valid:
+        raise HTTPException(status_code=400, detail=email_or_err)
+    norm_email = email_or_err.lower()
+    token_hash = _hash_token(token.strip())
+    if not database.consume_auth_token(norm_email, "email_verify", token_hash):
+        raise HTTPException(status_code=400, detail="Invalid or expired verification token.")
+    if not database.mark_user_verified(norm_email):
+        raise HTTPException(status_code=404, detail="User account not found.")
+    return {"verified": True, "email": norm_email}
+
+
+@workflow_router.post(
+    "/auth/verify-email",
+    dependencies=[Depends(security.rate_limit_auth)],
+)
+def verify_email_post(req: VerifyEmailRequest):
+    return _verify_email_token(req.email, req.token)
+
+
+@workflow_router.get(
+    "/auth/verify-email",
+    dependencies=[Depends(security.rate_limit_auth)],
+)
+def verify_email_get(
+    email: str = Query(...),
+    token: str = Query(..., min_length=1, max_length=256),
+):
+    return _verify_email_token(email, token)
+
+
+@workflow_router.post("/auth/onboarding")
+def update_onboarding_status(
+    req: OnboardingRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    if current_user.get("auth_type") == "employee_session":
+        return {
+            "onboarding_completed": bool(req.completed),
+            "user": {
+                "user_id": current_user.get("user_id", "EMP-SESSION"),
+                "name": current_user.get("name", "Risk Officer"),
+                "email": current_user["sub"],
+                "role": current_user.get("role", "employee"),
+                "email_verified": True,
+                "onboarding_completed": bool(req.completed),
+            },
+        }
+    updated = database.set_user_onboarding(current_user["sub"], completed=req.completed)
+    if not updated:
+        raise HTTPException(status_code=404, detail="User account not found.")
+    return {
+        "onboarding_completed": bool(updated.get("onboarding_completed", req.completed)),
+        "user": _serialize_user(updated),
+    }
+
+
+def _perform_account_deletion(req: DeleteAccountRequest, current_user: Dict[str, Any]) -> Dict[str, Any]:
+    if req.confirmation.strip() != "DELETE":
+        raise HTTPException(status_code=400, detail="Type 'DELETE' to confirm account deletion.")
+    db_user = database.get_user_by_email(current_user["sub"])
+    if not db_user:
+        raise HTTPException(status_code=404, detail="User account not found.")
+    if not _verify_password(req.password, db_user.get("password_hash", "")):
+        raise HTTPException(status_code=401, detail="Invalid password.")
+
+    database.delete_user_account(db_user.get("user_id"), db_user["email"])
+    jti = current_user.get("jti")
+    exp = int(current_user.get("exp", int(time.time()) + 86400))
+    if jti:
+        database.revoke_token(jti, exp)
+    return {"deleted": True, "message": "Account permanently deleted."}
+
+
+@workflow_router.delete(
+    "/auth/account",
+    dependencies=[Depends(security.rate_limit_auth)],
+)
+def delete_account(
+    req: DeleteAccountRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    return _perform_account_deletion(req, current_user)
+
+
+@workflow_router.post(
+    "/auth/account/delete",
+    dependencies=[Depends(security.rate_limit_auth)],
+)
+def delete_account_post(
+    req: DeleteAccountRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    return _perform_account_deletion(req, current_user)
 
 
 # ---------------------------------------------------------------------------
@@ -232,6 +646,11 @@ def submit_application(
     """Submit a credit application using the authenticated customer's email."""
     auth_email = current_user["sub"]
     customer_name = current_user.get("name", "Customer")
+    user_id = current_user.get("user_id")
+    if not user_id:
+        db_user = database.get_user_by_email(auth_email)
+        if db_user:
+            user_id = db_user.get("user_id")
     app_id = f"APP-{secrets.token_hex(4).upper()}"
 
     risk_classification = "LOW"
@@ -239,16 +658,20 @@ def submit_application(
     default_probability = None
 
     if req.customer_features and is_model_available():
-        pred_res = prediction.predict_probability(req.customer_features, model_name=config.PRIMARY_MODEL_NAME)
-        default_probability = pred_res["default_probability"]
-        dec_res = decision.make_decision(default_probability, threshold=req.threshold)
-        risk_classification = dec_res["risk_classification"]
-        flagged = dec_res["flagged"]
+        try:
+            pred_res = prediction.predict_probability(req.customer_features, model_name=config.PRIMARY_MODEL_NAME)
+            default_probability = pred_res["default_probability"]
+            dec_res = decision.make_decision(default_probability, threshold=req.threshold)
+            risk_classification = dec_res["risk_classification"]
+            flagged = dec_res["flagged"]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     initial_status = "UNDER_REVIEW" if (flagged or risk_classification == "HIGH") else "SUBMITTED"
 
     app_doc = {
         "application_id": app_id,
+        "user_id": user_id,
         "customer_email": auth_email,
         "customer_name": customer_name,
         "status": initial_status,
@@ -285,11 +708,59 @@ def submit_application(
 
     return {
         "application_id": saved["application_id"],
+        "user_id": saved.get("user_id"),
         "status": saved["status"],
         "risk_classification": saved["risk_classification"],
         "flagged": saved["flagged"],
         "email_notifications": notifications,
     }
+
+
+def _resolve_rls_identity(current_user: Dict[str, Any]) -> tuple[Optional[str], Optional[str], bool]:
+    is_employee = current_user.get("role") == "employee"
+    user_email = current_user.get("sub")
+    user_id = current_user.get("user_id")
+    if not user_id and not is_employee and user_email:
+        db_user = database.get_user_by_email(user_email)
+        if db_user:
+            user_id = db_user.get("user_id")
+    return user_email, user_id, is_employee
+
+
+@workflow_router.get("/applications")
+def list_applications(
+    current_user: Dict[str, Any] = Depends(get_current_user_or_employee),
+):
+    """List applications with row-level security (own rows for customers; all for employees)."""
+    user_email, user_id, is_employee = _resolve_rls_identity(current_user)
+    apps = database.list_applications_for_user(
+        user_email=user_email,
+        user_id=user_id,
+        is_employee=is_employee,
+    )
+    return {"applications": apps}
+
+
+@workflow_router.get("/applications/{app_id}")
+def get_application_detail(
+    app_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user_or_employee),
+):
+    """Fetch a single application enforcing row-level ownership."""
+    user_email, user_id, is_employee = _resolve_rls_identity(current_user)
+    try:
+        app_doc = database.get_application_for_user(
+            application_id=app_id,
+            user_email=user_email,
+            user_id=user_id,
+            is_employee=is_employee,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+
+    if app_doc is None:
+        raise HTTPException(status_code=404, detail="Application not found.")
+    return app_doc
 
 
 @workflow_router.post("/applications/{app_id}/missing-documents")

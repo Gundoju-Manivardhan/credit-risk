@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>404 — Page Not Found | Abhaya</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+  <style>
+    .standalone-shell {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 24px 20px;
+      gap: 24px;
+    }
+    .standalone-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border-soft);
+    }
+    .standalone-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      text-decoration: none;
+      color: inherit;
+    }
+    .standalone-nav {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .standalone-nav a {
+      color: var(--muted);
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 500;
+      padding: 6px 10px;
+      border-radius: 8px;
+      transition: color 0.15s ease, background 0.15s ease;
+    }
+    .standalone-nav a:hover {
+      color: var(--gold-1);
+      background: rgba(255, 255, 255, 0.04);
+    }
+    .error-main {
+      display: grid;
+      place-items: center;
+      flex: 1;
+      padding: 12px 0;
+    }
+    .error-card {
+      width: 100%;
+      max-width: 580px;
+      text-align: center;
+      padding: 36px 28px;
+    }
+    .error-code {
+      font-size: clamp(52px, 11vw, 84px);
+      font-weight: 700;
+      line-height: 1;
+      letter-spacing: 2px;
+      margin: 12px 0 10px;
+      background: linear-gradient(90deg, #fef08a, #f4cd68, #d49b28);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .error-title {
+      font-size: 22px;
+      font-weight: 700;
+      margin-bottom: 10px;
+      color: var(--text);
+    }
+    .error-desc {
+      color: var(--muted);
+      line-height: 1.6;
+      max-width: 440px;
+      margin: 0 auto 24px;
+      font-size: 14px;
+    }
+    .error-actions {
+      display: flex;
+      justify-content: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .error-actions .btn {
+      text-decoration: none;
+      min-height: 42px;
+    }
+    .standalone-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border-soft);
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .standalone-footer-links {
+      display: flex;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .standalone-footer a {
+      color: var(--gold-1);
+      text-decoration: none;
+    }
+    .standalone-footer a:hover {
+      text-decoration: underline;
+    }
+    @media (max-width: 480px) {
+      .standalone-shell { padding: 16px 14px; }
+      .error-card { padding: 26px 18px; }
+      .error-actions { flex-direction: column; }
+      .error-actions .btn { width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <div class="standalone-shell">
+    <header class="standalone-header">
+      <a href="/" class="standalone-brand">
+        <span class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 40 40" width="36" height="36" fill="none">
+            <defs>
+              <linearGradient id="abhayaGold404" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#fde68a"/>
+                <stop offset="50%" stop-color="#f4cd68"/>
+                <stop offset="100%" stop-color="#b47b16"/>
+              </linearGradient>
+            </defs>
+            <path d="M20 3L34 8.5V19.5C34 28.2 27.9 35.1 20 37.5C12.1 35.1 6 28.2 6 19.5V8.5L20 3Z" fill="rgba(244,205,104,0.1)" stroke="url(#abhayaGold404)" stroke-width="2"/>
+            <rect x="12" y="21" width="3.5" height="7.5" rx="1.5" fill="url(#abhayaGold404)"/>
+            <rect x="18.2" y="16.5" width="3.5" height="12" rx="1.5" fill="url(#abhayaGold404)"/>
+            <rect x="24.5" y="12" width="3.5" height="16.5" rx="1.5" fill="url(#abhayaGold404)"/>
+            <path d="M11.5 16L18 11.5L22.5 14L29 8.5" stroke="#fde68a" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </span>
+        <span>
+          <span class="brand-name" style="display:block;">ABHAYA</span>
+          <span class="brand-sub" style="display:block;">Risk Intelligence Portal</span>
+        </span>
+      </a>
+      <nav class="standalone-nav" aria-label="Primary links">
+        <a href="/">Dashboard</a>
+        <a href="/privacy.html">Privacy Policy</a>
+        <a href="/terms.html">Terms of Service</a>
+      </nav>
+    </header>
+
+    <main class="error-main">
+      <section class="card error-card" aria-labelledby="error-heading">
+        <span class="pill amber">HTTP 404 · Route Not Found</span>
+        <div class="error-code" aria-hidden="true">404</div>
+        <h1 class="error-title" id="error-heading">We couldn&apos;t find that page</h1>
+        <p class="error-desc">
+          The page or route you requested does not exist or may have been moved. Return to the Abhaya Risk Intelligence Portal to continue assessing applicants or reviewing portfolio analytics.
+        </p>
+        <div class="error-actions">
+          <a href="/" class="btn gold">Return to Abhaya Portal</a>
+          <button type="button" class="btn outline" onclick="if (window.history.length > 1) { window.history.back(); } else { window.location.href = '/'; }">Go Back</button>
+        </div>
+      </section>
+    </main>
+
+    <footer class="standalone-footer">
+      <span>&copy; Abhaya (CreditRisk-X) &middot; Cost-Sensitive Credit Default Intelligence</span>
+      <div class="standalone-footer-links">
+        <a href="/">Home</a>
+        <a href="/privacy.html">Privacy Policy</a>
+        <a href="/terms.html">Terms of Service</a>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>

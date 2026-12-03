@@ -40,3 +40,25 @@ services:
         generateValue: true
       - key: EMPLOYEE_API_KEY
         sync: false
+      - key: APP_ENV
+        value: production
+      - key: RATE_LIMIT_ENABLED
+        value: "true"
+      - key: RATE_LIMIT_AUTH_MAX
+        value: "10"
+      - key: RATE_LIMIT_API_MAX
+        value: "120"
+      - key: RATE_LIMIT_WINDOW_SEC
+        value: "60"
+      - key: TRUST_PROXY_HEADERS
+        value: "false"
+      - key: BACKUP_DIR
+        value: backups
+      - key: BACKUP_RETENTION_COUNT
+        value: "7"
+      - key: SENTRY_DSN
+        sync: false
+      - key: ANALYTICS_ENDPOINT
+        sync: false
+      - key: GA_MEASUREMENT_ID
+        sync: false

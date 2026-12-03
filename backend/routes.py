@@ -1,9 +1,12 @@
 """API Route definitions for CreditRisk-X FastAPI backend."""
+import json
+import os
 from typing import Any, Dict, List, Literal, Optional, Union
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 import analytics
+import backup
 import chatbot
 import config
 import cost
@@ -11,6 +14,7 @@ import database
 import decision
 import explainability
 from model import get_meta, is_model_available
+import observability
 import optimization
 import prediction
 import service
@@ -99,6 +103,30 @@ class PredictBatchRequest(BaseModel):
     source_name: Optional[str] = "uploaded.csv"
 
 
+class AnalyticsEventRequest(BaseModel):
+    event_name: str = Field(..., min_length=1, max_length=64)
+    view: Optional[str] = Field(default=None, max_length=64)
+    session_id: Optional[str] = Field(default=None, max_length=64)
+    user_role: Optional[str] = Field(default=None, max_length=32)
+    properties: Dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("properties")
+    @classmethod
+    def validate_properties_size(cls, v: Dict[str, Any]) -> Dict[str, Any]:
+        if len(json.dumps(v, default=str).encode("utf-8")) > 2048:
+            raise ValueError("properties payload exceeds 2048 bytes.")
+        return v
+
+
+class ErrorReportRequest(BaseModel):
+    source: str = Field("frontend", min_length=1, max_length=32)
+    message: str = Field(..., min_length=1, max_length=500)
+    stack: Optional[str] = Field(default=None, max_length=2000)
+    path: Optional[str] = Field(default=None, max_length=255)
+    error_type: Optional[str] = Field(default="ClientError", max_length=128)
+    status_code: Optional[int] = Field(default=None, ge=100, le=599)
+
+
 # ---------------------------------------------------------------------------
 # 1. Health Endpoint
 # ---------------------------------------------------------------------------
@@ -172,7 +200,7 @@ def predict_endpoint(payload: Dict[str, Any]):
         database.save_prediction_record(response_payload)
         return response_payload
 
-    except Exception as e:
+    except (ValueError, KeyError) as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
@@ -333,7 +361,7 @@ def threshold_optimize(req: ThresholdOptimizeRequest):
             fn_cost=req.fn_cost,
             min_recall=req.min_recall,
         )
-    except Exception as e:
+    except (ValueError, KeyError) as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
@@ -346,7 +374,7 @@ def threshold_compare(req: ThresholdCompareRequest):
             fp_cost=req.fp_cost,
             fn_cost=req.fn_cost,
         )
-    except Exception as e:
+    except (ValueError, KeyError) as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
@@ -361,7 +389,7 @@ def explain_endpoint(req: ExplainRequest):
             top_n=req.top_n,
             model_name=req.model_name,
         )
-    except Exception as e:
+    except (ValueError, KeyError) as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
@@ -375,7 +403,7 @@ def analytics_evaluate(req: AnalyticsEvaluateRequest):
             return analytics.evaluate_model_performance(req.y_true, req.y_proba)
         # Default to pre-computed test set metrics
         return analytics.get_stored_test_metrics()
-    except Exception as e:
+    except (ValueError, KeyError) as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
@@ -383,7 +411,7 @@ def analytics_evaluate(req: AnalyticsEvaluateRequest):
 def analytics_portfolio(req: PortfolioAnalyzeRequest):
     try:
         return analytics.analyze_portfolio(req.probabilities, req.threshold)
-    except Exception as e:
+    except (ValueError, KeyError) as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
@@ -669,3 +697,60 @@ def ntc_assess(req: NTCAssessRequest):
         "documents_count": docs_count,
         "missing_documents": missing_docs,
     }
+
+
+# ---------------------------------------------------------------------------
+# 9. Public Config, Product Analytics, Error Tracking & Admin Backups
+# ---------------------------------------------------------------------------
+@router.get("/config/public")
+def get_public_config():
+    """Return safe, non-secret public runtime configuration for the frontend."""
+    return {
+        "app_env": os.getenv("APP_ENV", config.APP_ENV),
+        "analytics_enabled": True,
+        "ga_measurement_id": os.getenv("GA_MEASUREMENT_ID", config.GA_MEASUREMENT_ID),
+    }
+
+
+@router.post("/analytics/events", status_code=202)
+def record_analytics_event(req: AnalyticsEventRequest):
+    """Ingest a bounded, sanitized UI product analytics event."""
+    observability.track_analytics_event(
+        event_name=req.event_name,
+        view=req.view,
+        properties=req.properties,
+        session_id=req.session_id,
+        user_role=req.user_role,
+    )
+    return {"accepted": True}
+
+
+@router.get("/analytics/summary", dependencies=[Depends(require_employee)])
+def get_analytics_summary_endpoint(limit: int = Query(100, ge=1, le=500)):
+    """Return product analytics summary for employees."""
+    return database.get_analytics_summary(limit=limit)
+
+
+@router.post("/errors/report", status_code=202)
+def report_client_error(req: ErrorReportRequest):
+    """Record a sanitized client-side error report."""
+    error_id = observability.capture_frontend_error(req.model_dump())
+    return {"recorded": True, "error_id": error_id}
+
+
+@router.get("/errors/recent", dependencies=[Depends(require_employee)])
+def get_recent_errors_endpoint(limit: int = Query(50, ge=1, le=500)):
+    """Return recent captured backend and frontend errors for employees."""
+    return {"errors": database.get_recent_error_events(limit=limit)}
+
+
+@router.post("/admin/backup", dependencies=[Depends(require_employee)])
+def trigger_database_backup():
+    """Create a gzipped JSON database snapshot with SHA-256 checksum."""
+    return backup.create_backup()
+
+
+@router.get("/admin/backups", dependencies=[Depends(require_employee)])
+def list_database_backups():
+    """List available database backup snapshots."""
+    return {"backups": backup.list_backups()}

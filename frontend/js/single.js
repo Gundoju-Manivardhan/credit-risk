@@ -1,7 +1,81 @@
 // ---------- Single Applicant Assessment ----------
+function renderSingleEmptyState() {
+  state.currentSingleApp = null;
+  setGauge("single-gauge-arc", "single-score", 300, "single-gauge-dot");
+  const scoreEl = document.getElementById("single-score");
+  if (scoreEl) scoreEl.textContent = "--";
+
+  const badge = document.getElementById("single-credit-badge");
+  if (badge) {
+    badge.className = "pill muted";
+    badge.textContent = "No Applicant Loaded";
+  }
+
+  ["sd-email", "sd-name", "sd-age", "sd-edu", "sd-limit",
+    "single-elig-amount", "single-elig-tenure",
+    "si-avg-pay", "si-total-paid", "si-std", "sr-approval-prob"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = "--";
+  });
+
+  const onTimeEl = document.getElementById("si-ontime");
+  if (onTimeEl) { onTimeEl.className = "pill muted"; onTimeEl.textContent = "--"; }
+  const dueEl = document.getElementById("si-total-due");
+  if (dueEl) { dueEl.className = "pill muted"; dueEl.textContent = "--"; }
+  const riskPill = document.getElementById("sr-risk-pill");
+  if (riskPill) { riskPill.className = "pill muted"; riskPill.textContent = "--"; }
+  const utilBadge = document.getElementById("single-util-badge");
+  if (utilBadge) utilBadge.textContent = "0.0% Latest";
+  const limitNoteEl = document.getElementById("single-limit-note");
+  if (limitNoteEl) limitNoteEl.textContent = "Load a sample applicant or enter risk inputs below to score.";
+
+  const recEl = document.getElementById("sr-recommendation");
+  if (recEl) {
+    recEl.innerHTML = renderEmptyState({
+      title: "No applicant assessed yet",
+      message: isEmployeeSession()
+        ? "Search by applicant email, load a Low/Medium/High risk sample, or score custom inputs below."
+        : "Sign in as an employee to score applicants and view TreeSHAP explanations.",
+      actionLabel: isEmployeeSession() ? "Load Low Risk Sample" : "Sign In as Employee",
+      actionAttr: isEmployeeSession() ? 'data-empty-sample="low"' : 'data-open-auth="employee"',
+    });
+  }
+  const shapEl = document.getElementById("sr-shap-reasons");
+  if (shapEl) shapEl.innerHTML = "";
+
+  const histBody = document.querySelector("#single-history-table tbody");
+  if (histBody) {
+    histBody.innerHTML = `<tr><td colspan="5">${renderEmptyState({
+      title: "No payment history loaded",
+      message: "Past 6-month billing and repayment records appear here after scoring an applicant.",
+    })}</td></tr>`;
+  }
+
+  if (state.charts.single) { state.charts.single.destroy(); state.charts.single = null; }
+  if (state.charts.singleUtil) { state.charts.singleUtil.destroy(); state.charts.singleUtil = null; }
+
+  populateRaw23AndRender46({
+    limit_bal: 50000,
+    age: 30,
+    sex: 2,
+    education: 2,
+    marriage: 1,
+    email: "",
+    score: "--",
+    bills: [15000, 14000, 14000, 14000, 14000, 14000],
+    payments: [3000, 3000, 3000, 3000, 3000, 3000],
+    pay_statuses: [-1, -1, -1, -1, -1, -1],
+  });
+}
+
 async function loadSingleById(idOrKind) {
+  const inputEl = document.getElementById("single-id-input");
   const query = String(idOrKind || "").trim();
-  if (!query) return;
+  if (inputEl) clearFieldError(inputEl);
+  if (!query) {
+    if (inputEl) setFieldError(inputEl, "Enter an applicant email, ID, or choose a Low/Medium/High sample.");
+    return;
+  }
 
   let app = state.applicants.find(
     (a) =>
@@ -26,6 +100,11 @@ async function loadSingleById(idOrKind) {
       !hasAll6(app.pay_statuses)
     ) {
       showToast("Incomplete applicant record: required fields were not entered.", "error");
+      return;
+    }
+
+    if (!isEmployeeSession()) {
+      showToast("Employee sign-in required to run live ML scoring.", "error");
       return;
     }
 
@@ -57,6 +136,7 @@ async function loadSingleById(idOrKind) {
         PAY_AMT6: Number(app.payments[5]),
       };
       const pred = await apiPost("/predict", payload);
+      hideErrorBanner();
       reasons = pred.reasons || [];
       app.default_probability = pred.default_probability;
       app.score = probToScore(pred.default_probability);
@@ -64,14 +144,22 @@ async function loadSingleById(idOrKind) {
       app.flagged = Boolean(pred.flagged);
       app.suggested_action = pred.suggested_action;
     } catch (err) {
-      showToast(`Could not score applicant: ${err.message}`, "error");
+      const msg = friendlyError(err);
+      showToast(msg, "error");
+      if (err.status >= 500 || err.name === "TypeError") showErrorBanner(msg);
       return;
     }
   } else if (["low", "medium", "high"].includes(query.toLowerCase())) {
     const kind = query.toLowerCase();
+    if (!isEmployeeSession()) {
+      showToast("Please sign in as an Employee to score sample applicants.", "error");
+      if (typeof openAuthModal === "function") openAuthModal("employee");
+      return;
+    }
     try {
       const raw = await apiGet(`/sample/${kind}`);
       const pred = await apiPost("/predict", raw);
+      hideErrorBanner();
       reasons = pred.reasons || [];
       app = normalizeApplicant({
         customer_id: query.toUpperCase(),
@@ -93,15 +181,20 @@ async function loadSingleById(idOrKind) {
         },
       });
     } catch (err) {
-      showToast(`Could not load sample: ${err.message}`, "error");
+      const msg = friendlyError(err);
+      showToast(msg, "error");
+      if (err.status >= 500 || err.name === "TypeError") showErrorBanner(msg);
       return;
     }
   } else {
-    showToast(`Applicant "${query}" not found. Enter an email from loaded/demo records or click Low/Medium/High.`, "error");
+    const notFoundMsg = `Applicant "${query}" was not found. Enter a loaded email/ID or click Low, Medium, or High.`;
+    if (inputEl) setFieldError(inputEl, notFoundMsg);
+    showToast(notFoundMsg, "error");
     return;
   }
 
   renderSingleApplicant(app, reasons);
+  trackEvent("single_applicant_loaded", { risk: app.risk_classification });
 }
 
 function renderSingleApplicant(app, reasons = []) {
@@ -167,9 +260,13 @@ function renderSingleApplicant(app, reasons = []) {
   const onTimePct = ((onTimeCount / (app.pay_statuses.length || 1)) * 100).toFixed(1) + "%";
 
   document.getElementById("si-avg-pay").textContent = fmtINR(avgPay);
-  document.getElementById("si-ontime").textContent = onTimePct;
+  const ontimeEl = document.getElementById("si-ontime");
+  ontimeEl.className = "pill green";
+  ontimeEl.textContent = onTimePct;
   document.getElementById("si-total-paid").textContent = fmtINR(totalPaid);
-  document.getElementById("si-total-due").textContent = fmtINR(app.due_amount);
+  const dueEl = document.getElementById("si-total-due");
+  dueEl.className = "pill red";
+  dueEl.textContent = fmtINR(app.due_amount);
   document.getElementById("si-std").textContent = fmtINR(stdDev);
 
   // Past Payments History table
@@ -299,38 +396,54 @@ function populateRaw23AndRender46(app) {
 }
 
 function readRaw23FromForm() {
+  const formRoot = document.getElementById("single-existing-wrap");
+  if (formRoot) clearFormErrors(formRoot);
+
   const rawStr = (id) => (document.getElementById(id)?.value ?? "").trim();
-  const numStrict = (id, label) => {
+  const fieldErrors = [];
+  const addError = (id, msg) => {
+    setFieldError(id, msg);
+    fieldErrors.push({ id, msg });
+  };
+  const readNum = (id, label) => {
     const s = rawStr(id);
-    if (s === "" || Number.isNaN(Number(s))) {
-      throw new Error(`Wrong input: ${label} must be a valid number.`);
+    if (s === "" || !Number.isFinite(Number(s))) {
+      addError(id, `${label} must be a valid number.`);
+      return null;
     }
     return Number(s);
   };
 
   const formEmail = rawStr("in-EMAIL");
   if (formEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formEmail)) {
-    throw new Error("Wrong input: Please enter a valid email address.");
+    addError("in-EMAIL", "Please enter a valid email address.");
   }
 
   const advOpen = !document.getElementById("advanced-23-wrap")?.classList.contains("hidden");
-  const limit = numStrict("in-LIMIT_BAL", "Credit Limit");
-  if (limit < 1000) throw new Error("Wrong input: Credit Limit must be at least ₹ 1,000.");
-
-  const age = numStrict("in-AGE", "Age");
-  if (!Number.isInteger(age) || age < 18 || age > 100) {
-    throw new Error("Wrong input: Age must be a whole number between 18 and 100.");
+  const limit = readNum("in-LIMIT_BAL", "Credit Limit");
+  if (limit !== null && (limit < 1000 || limit > 1e9)) {
+    addError("in-LIMIT_BAL", "Credit Limit must be between ₹ 1,000 and ₹ 1,00,00,00,000.");
   }
 
-  const marriage = numStrict("in-MARRIAGE", "Marital Status");
-  if (![1, 2, 3].includes(marriage)) {
-    throw new Error("Wrong input: Marital Status must be 1, 2, or 3.");
+  const age = readNum("in-AGE", "Age");
+  if (age !== null && (!Number.isInteger(age) || age < 18 || age > 100)) {
+    addError("in-AGE", "Age must be a whole number between 18 and 100.");
   }
 
-  const sex = numStrict("in-SEX", "Gender");
-  const education = numStrict("in-EDUCATION", "Education");
-  if (![1, 2].includes(sex)) throw new Error("Wrong input: Gender must be 1 or 2.");
-  if (![1, 2, 3, 4].includes(education)) throw new Error("Wrong input: Education must be between 1 and 4.");
+  const marriage = readNum("in-MARRIAGE", "Marital Status");
+  if (marriage !== null && ![1, 2, 3].includes(marriage)) {
+    addError("in-MARRIAGE", "Marital Status must be 1, 2, or 3.");
+  }
+
+  const sex = readNum("in-SEX", "Gender");
+  if (sex !== null && ![1, 2].includes(sex)) {
+    addError("in-SEX", "Gender must be 1 or 2.");
+  }
+
+  const education = readNum("in-EDUCATION", "Education");
+  if (education !== null && ![1, 2, 3, 4].includes(education)) {
+    addError("in-EDUCATION", "Education must be between 1 and 4.");
+  }
 
   const raw = {
     LIMIT_BAL: limit,
@@ -339,78 +452,91 @@ function readRaw23FromForm() {
     MARRIAGE: marriage,
     AGE: age,
   };
+
   if (advOpen) {
     PAY_KEYS.forEach((k, i) => {
-      const pay = numStrict(`in-${k}`, k);
-      if (pay < -2 || pay > 8) throw new Error(`Wrong input: ${k} must be between -2 and 8.`);
-      const bill = numStrict(`in-BILL_AMT${i + 1}`, `BILL_AMT${i + 1}`);
-      const pamt = numStrict(`in-PAY_AMT${i + 1}`, `PAY_AMT${i + 1}`);
-      if (pamt < 0) throw new Error(`Wrong input: PAY_AMT${i + 1} cannot be negative.`);
+      const pay = readNum(`in-${k}`, k);
+      if (pay !== null && (!Number.isInteger(pay) || pay < -2 || pay > 8)) {
+        addError(`in-${k}`, `${k} must be an integer between -2 and 8.`);
+      }
+      const bill = readNum(`in-BILL_AMT${i + 1}`, `BILL_AMT${i + 1}`);
+      const pamt = readNum(`in-PAY_AMT${i + 1}`, `PAY_AMT${i + 1}`);
+      if (pamt !== null && pamt < 0) {
+        addError(`in-PAY_AMT${i + 1}`, `PAY_AMT${i + 1} cannot be negative.`);
+      }
       raw[k] = pay;
       raw[`BILL_AMT${i + 1}`] = bill;
       raw[`PAY_AMT${i + 1}`] = pamt;
     });
   } else {
-    const rawUtilLatest = numStrict("in-UTIL_LATEST", "Current Credit Usage");
-    const rawUtilMean = numStrict("in-UTIL_MEAN_6M", "6-Month Avg. Credit Usage");
-    if (rawUtilLatest < 0 || rawUtilLatest > 500) {
-      throw new Error("Wrong input: Current Credit Usage must be between 0 and 500 (0–500%).");
-    }
-    if (rawUtilMean < 0 || rawUtilMean > 500) {
-      throw new Error("Wrong input: 6-Month Avg. Credit Usage must be between 0 and 500 (0–500%).");
+    const rawUtilLatest = readNum("in-UTIL_LATEST", "Current Credit Usage");
+    if (rawUtilLatest !== null && (rawUtilLatest < 0 || rawUtilLatest > 500)) {
+      addError("in-UTIL_LATEST", "Current Credit Usage must be between 0 and 500 (0–500%).");
     }
 
-    const recentLate3 = numStrict("in-RECENT_LATE_3M", "Late Months (Last 3M)");
-    if (!Number.isInteger(recentLate3) || recentLate3 < 0 || recentLate3 > 3) {
-      throw new Error("Wrong input: Late Months (Last 3 Months) must be 0, 1, 2, or 3.");
+    const rawUtilMean = readNum("in-UTIL_MEAN_6M", "6-Month Avg. Credit Usage");
+    if (rawUtilMean !== null && (rawUtilMean < 0 || rawUtilMean > 500)) {
+      addError("in-UTIL_MEAN_6M", "6-Month Avg. Credit Usage must be between 0 and 500 (0–500%).");
     }
 
-    const severeLate6 = numStrict("in-SEVERE_LATE_6M", "Severe Delays (6M)");
-    if (!Number.isInteger(severeLate6) || severeLate6 < 0 || severeLate6 > 6) {
-      throw new Error("Wrong input: Severe Delays (6M) must be between 0 and 6.");
+    const recentLate3 = readNum("in-RECENT_LATE_3M", "Late Months (Last 3M)");
+    if (recentLate3 !== null && (!Number.isInteger(recentLate3) || recentLate3 < 0 || recentLate3 > 3)) {
+      addError("in-RECENT_LATE_3M", "Late Months (Last 3M) must be 0, 1, 2, or 3.");
     }
 
-    const activePay6 = numStrict("in-ACTIVE_PAY_6M", "Months With Payment (6M)");
-    if (!Number.isInteger(activePay6) || activePay6 < 0 || activePay6 > 6) {
-      throw new Error("Wrong input: Months With Payment (6M) must be between 0 and 6.");
+    const severeLate6 = readNum("in-SEVERE_LATE_6M", "Severe Delays (6M)");
+    if (severeLate6 !== null && (!Number.isInteger(severeLate6) || severeLate6 < 0 || severeLate6 > 6)) {
+      addError("in-SEVERE_LATE_6M", "Severe Delays (6M) must be between 0 and 6.");
     }
 
-    const consecLate = numStrict("in-CONSEC_LATE", "Consecutive Late Months");
-    if (!Number.isInteger(consecLate) || consecLate < 0 || consecLate > 6) {
-      throw new Error("Wrong input: Consecutive Late Months must be between 0 and 6.");
-    }
-    if (consecLate > 0 && recentLate3 === 0) {
-      throw new Error("Wrong input: Consecutive Late Months cannot be > 0 when Late Months (Last 3M) is 0.");
+    const activePay6 = readNum("in-ACTIVE_PAY_6M", "Months With Payment (6M)");
+    if (activePay6 !== null && (!Number.isInteger(activePay6) || activePay6 < 0 || activePay6 > 6)) {
+      addError("in-ACTIVE_PAY_6M", "Months With Payment (6M) must be between 0 and 6.");
     }
 
-    const normUtil = (v) => (v > 2 ? v / 100 : v);
-    const utilLatest = normUtil(rawUtilLatest);
-    const utilMean = normUtil(rawUtilMean);
-
-    const billLatest = Math.round(limit * utilLatest);
-    const billPrev = Math.max(0, Math.round(limit * ((6 * utilMean - utilLatest) / 5)));
-
-    // Build 6-month PAY_0..PAY_6 consistent with consecutive streak, 3m late, and 6m severe late
-    const statuses = [0, 0, 0, 0, 0, 0];
-    for (let i = 0; i < consecLate; i++) statuses[i] = 1;
-    let remaining3m = Math.max(0, recentLate3 - Math.min(3, consecLate));
-    for (let i = 0; i < 3 && remaining3m > 0; i++) {
-      if (statuses[i] === 0) { statuses[i] = 1; remaining3m--; }
-    }
-    let remainingSevere = severeLate6;
-    for (let i = 0; i < 6 && remainingSevere > 0; i++) {
-      if (statuses[i] > 0 || i >= 3) { statuses[i] = 2; remainingSevere--; }
-    }
-    if (consecLate === 0 && recentLate3 === 0 && severeLate6 === 0 && activePay6 === 6) {
-      for (let i = 0; i < 6; i++) statuses[i] = -1;
+    const consecLate = readNum("in-CONSEC_LATE", "Consecutive Late Months");
+    if (consecLate !== null && (!Number.isInteger(consecLate) || consecLate < 0 || consecLate > 6)) {
+      addError("in-CONSEC_LATE", "Consecutive Late Months must be between 0 and 6.");
+    } else if (consecLate !== null && recentLate3 !== null && consecLate > 0 && recentLate3 === 0) {
+      addError("in-CONSEC_LATE", "Consecutive Late Months cannot exceed 0 when Late Months (Last 3M) is 0.");
     }
 
-    PAY_KEYS.forEach((k, i) => {
-      const bill = i === 0 ? billLatest : billPrev;
-      raw[k] = statuses[i];
-      raw[`BILL_AMT${i + 1}`] = bill;
-      raw[`PAY_AMT${i + 1}`] = i < activePay6 ? Math.max(500, Math.round(bill * 0.2)) : 0;
-    });
+    if (!fieldErrors.length) {
+      const normUtil = (v) => (v > 2 ? v / 100 : v);
+      const utilLatest = normUtil(rawUtilLatest);
+      const utilMean = normUtil(rawUtilMean);
+
+      const billLatest = Math.round(limit * utilLatest);
+      const billPrev = Math.max(0, Math.round(limit * ((6 * utilMean - utilLatest) / 5)));
+
+      // Build 6-month PAY_0..PAY_6 consistent with consecutive streak, 3m late, and 6m severe late
+      const statuses = [0, 0, 0, 0, 0, 0];
+      for (let i = 0; i < consecLate; i++) statuses[i] = 1;
+      let remaining3m = Math.max(0, recentLate3 - Math.min(3, consecLate));
+      for (let i = 0; i < 3 && remaining3m > 0; i++) {
+        if (statuses[i] === 0) { statuses[i] = 1; remaining3m--; }
+      }
+      let remainingSevere = severeLate6;
+      for (let i = 0; i < 6 && remainingSevere > 0; i++) {
+        if (statuses[i] > 0 || i >= 3) { statuses[i] = 2; remainingSevere--; }
+      }
+      if (consecLate === 0 && recentLate3 === 0 && severeLate6 === 0 && activePay6 === 6) {
+        for (let i = 0; i < 6; i++) statuses[i] = -1;
+      }
+
+      PAY_KEYS.forEach((k, i) => {
+        const bill = i === 0 ? billLatest : billPrev;
+        raw[k] = statuses[i];
+        raw[`BILL_AMT${i + 1}`] = bill;
+        raw[`PAY_AMT${i + 1}`] = i < activePay6 ? Math.max(500, Math.round(bill * 0.2)) : 0;
+      });
+    }
+  }
+
+  if (fieldErrors.length) {
+    const firstInput = document.getElementById(fieldErrors[0].id);
+    if (firstInput && typeof firstInput.focus === "function") firstInput.focus();
+    throw new Error(fieldErrors[0].msg);
   }
   return raw;
 }
@@ -528,4 +654,3 @@ function render46Features(app) {
     return `<div class="feat-chip ${catClass}"><span>${esc(k)}</span><strong>${esc(v)}</strong></div>`;
   }).join("");
 }
-

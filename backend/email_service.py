@@ -231,6 +231,46 @@ def render_template(event_type: str, context: Dict[str, Any]) -> Tuple[str, str,
         )
         return subject, text, _wrap_html("Credit Limit Adjustment Notice", body)
 
+    if event_type == "email_verification":
+        token = str(context.get("verification_token") or "")
+        safe_token = html.escape(token)
+        subject = "Verify Your Email Address — Abhaya"
+        text = (
+            f"Dear {raw_name},\n\n"
+            "Thank you for registering with Abhaya. Please use the verification code below to verify your email address:\n\n"
+            f"Verification Code: {token}\n\n"
+            "This code expires in 24 hours. Enter it in the Abhaya portal to complete your email verification.\n\n"
+            "Sincerely,\nAbhaya Risk & Collections Team"
+        )
+        body = (
+            f"<p>Dear <strong>{name}</strong>,</p>"
+            "<p>Thank you for registering with <strong>Abhaya</strong>. Please use the verification code below to verify your email address:</p>"
+            f"<p style=\"font-size:18px;font-weight:700;letter-spacing:1px;background:#f4f6f9;padding:12px 16px;border-radius:6px;display:inline-block;\">{safe_token}</p>"
+            "<p>This code expires in 24 hours. Enter it in the Abhaya portal to complete your email verification.</p>"
+            "<p style=\"margin-top:16px;\">Sincerely,<br><strong>Abhaya Risk &amp; Collections Team</strong></p>"
+        )
+        return subject, text, _wrap_html("Email Verification", body)
+
+    if event_type == "password_reset":
+        token = str(context.get("reset_token") or "")
+        safe_token = html.escape(token)
+        subject = "Password Reset Request — Abhaya"
+        text = (
+            f"Dear {raw_name},\n\n"
+            "We received a request to reset the password for your Abhaya account.\n\n"
+            f"Reset Code: {token}\n\n"
+            "This single-use code expires in 15 minutes. If you did not request a password reset, you may safely ignore this email.\n\n"
+            "Sincerely,\nAbhaya Risk & Collections Team"
+        )
+        body = (
+            f"<p>Dear <strong>{name}</strong>,</p>"
+            "<p>We received a request to reset the password for your <strong>Abhaya</strong> account.</p>"
+            f"<p style=\"font-size:18px;font-weight:700;letter-spacing:1px;background:#f4f6f9;padding:12px 16px;border-radius:6px;display:inline-block;\">{safe_token}</p>"
+            "<p>This single-use code expires in 15 minutes. If you did not request a password reset, you may safely ignore this email.</p>"
+            "<p style=\"margin-top:16px;\">Sincerely,<br><strong>Abhaya Risk &amp; Collections Team</strong></p>"
+        )
+        return subject, text, _wrap_html("Password Reset", body)
+
     raise ValueError(f"Unsupported email event type: {event_type}")
 
 

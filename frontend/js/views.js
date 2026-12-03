@@ -22,9 +22,15 @@ function renderDashboard() {
   document.getElementById("notif-count").textContent = String(highApps.length);
   const actionSummaryEl = document.getElementById("dash-action-summary");
   if (actionSummaryEl) {
-    actionSummaryEl.textContent = highApps.length
-      ? `${highApps.length} High-Risk account${highApps.length === 1 ? "" : "s"} (${fmtINR(exposureRisk)} due) require immediate review`
-      : "No High-Risk accounts pending immediate review";
+    if (!isEmployeeSession()) {
+      actionSummaryEl.textContent = state.authUser?.role === "customer"
+        ? "Signed in as Customer — submit or track your applications below"
+        : "Sign in as an Employee to load portfolio collections & risk queues";
+    } else {
+      actionSummaryEl.textContent = highApps.length
+        ? `${highApps.length} High-Risk account${highApps.length === 1 ? "" : "s"} (${fmtINR(exposureRisk)} due) require immediate review`
+        : "No High-Risk accounts pending immediate review";
+    }
   }
 
   // Employer Analytics Strip
@@ -42,26 +48,37 @@ function renderDashboard() {
   // Sort by highest exposure * default risk for employer collections priority
   const priorityList = [...state.applicants].sort((a, b) => (b.default_probability * b.due_amount) - (a.default_probability * a.due_amount));
   const tbody = document.querySelector("#dash-snapshot-table tbody");
-  tbody.innerHTML = priorityList.slice(0, 5).map((a) => `
-    <tr data-open-single="${esc(a.customer_id)}" data-open-email="${esc(a.email)}" tabindex="0">
-      <td>${esc(a.customer_id)}</td>
-      <td>${esc(a.customer_name)}</td>
-      <td><strong>${a.score}</strong></td>
-      <td>${fmtINR(a.due_amount)}</td>
-      <td><span class="pill ${riskPillClass(a.risk_classification)}">${esc(a.risk_classification)}</span></td>
-    </tr>
-  `).join("") || `<tr><td colspan="5" class="hint">No applicants loaded yet.</td></tr>`;
+  if (priorityList.length) {
+    tbody.innerHTML = priorityList.slice(0, 5).map((a) => `
+      <tr data-open-single="${esc(a.customer_id)}" data-open-email="${esc(a.email)}" tabindex="0">
+        <td>${esc(a.customer_id)}</td>
+        <td>${esc(a.customer_name)}</td>
+        <td><strong>${a.score}</strong></td>
+        <td>${fmtINR(a.due_amount)}</td>
+        <td><span class="pill ${riskPillClass(a.risk_classification)}">${esc(a.risk_classification)}</span></td>
+      </tr>
+    `).join("");
 
-  tbody.querySelectorAll("tr[data-open-single]").forEach((tr) => {
-    const open = () => {
-      const targetKey = tr.dataset.openEmail || tr.dataset.openSingle;
-      document.getElementById("single-id-input").value = targetKey;
-      switchView("single");
-      loadSingleById(targetKey);
-    };
-    tr.addEventListener("click", open);
-    tr.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
-  });
+    tbody.querySelectorAll("tr[data-open-single]").forEach((tr) => {
+      const open = () => {
+        const targetKey = tr.dataset.openEmail || tr.dataset.openSingle;
+        document.getElementById("single-id-input").value = targetKey;
+        switchView("single");
+        loadSingleById(targetKey);
+      };
+      tr.addEventListener("click", open);
+      tr.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
+    });
+  } else {
+    tbody.innerHTML = `<tr><td colspan="5">${renderEmptyState({
+      title: isEmployeeSession() ? "No applicants in queue" : "Employee access required for portfolio queue",
+      message: isEmployeeSession()
+        ? "Load the sample portfolio or upload a CSV in Bulk Processing to populate collections priority."
+        : "Sign in with an Employee session to view portfolio exposure and priority collections.",
+      actionLabel: isEmployeeSession() ? "Load Sample Portfolio" : "Employee Sign-In",
+      actionAttr: isEmployeeSession() ? 'data-empty-action="load-sample"' : 'data-open-auth="employee"',
+    })}</td></tr>`;
+  }
 
   // Portfolio Risk Mix Donut Chart
   const riskCanvas = document.getElementById("dash-risk-chart");
@@ -149,6 +166,134 @@ function renderDashboard() {
   }
 }
 
+// ---------- Customer Row-Level Security Applications (Item 10) ----------
+function _extractLimitFromApp(app) {
+  if (app.requested_limit != null && Number.isFinite(Number(app.requested_limit))) {
+    return fmtINR(app.requested_limit);
+  }
+  if (app.limit_bal != null && Number.isFinite(Number(app.limit_bal))) {
+    return fmtINR(app.limit_bal);
+  }
+  const m = String(app.notes || "").match(/Requested Limit:\s*(?:₹\s*)?([\d,]+)/i);
+  if (m) {
+    const val = Number(m[1].replace(/,/g, ""));
+    if (Number.isFinite(val)) return fmtINR(val);
+  }
+  return "Standard Review";
+}
+
+function renderMyApplications(apps = state.myApplications || []) {
+  const card = document.getElementById("my-applications-card");
+  if (!card) return;
+  const isCustomer = Boolean(state.authToken && state.authUser && state.authUser.role === "customer");
+  card.classList.toggle("hidden", !isCustomer);
+  if (!isCustomer) return;
+
+  const countEl = document.getElementById("my-applications-count");
+  if (countEl) countEl.textContent = `${apps.length} Application${apps.length === 1 ? "" : "s"}`;
+
+  const tbody = document.querySelector("#my-applications-table tbody");
+  if (!tbody) return;
+  if (!apps.length) {
+    tbody.innerHTML = `<tr><td colspan="5">${renderEmptyState({
+      title: "No credit applications yet",
+      message: "Submit an application above. Only records belonging to your account are visible here.",
+    })}</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = apps.map((app) => {
+    const status = String(app.status || "SUBMITTED").toUpperCase();
+    const pillCls = status === "APPROVED" ? "green" : (status === "DECLINED" || status === "MISSING_DOCUMENTS" ? "red" : "amber");
+    const created = String(app.created_at || "").slice(0, 19).replace("T", " ") || "Just now";
+    return `<tr>
+      <td><strong>${esc(app.application_id)}</strong></td>
+      <td><span class="pill ${pillCls}">${esc(status)}</span></td>
+      <td>${esc(_extractLimitFromApp(app))}</td>
+      <td>${esc(created)}</td>
+      <td>${esc(app.notes || "—")}</td>
+    </tr>`;
+  }).join("");
+}
+
+async function loadMyApplications() {
+  const card = document.getElementById("my-applications-card");
+  const isCustomer = Boolean(state.authToken && state.authUser && state.authUser.role === "customer");
+  if (!isCustomer) {
+    state.myApplications = [];
+    if (card) card.classList.add("hidden");
+    return false;
+  }
+  if (card) card.classList.remove("hidden");
+  try {
+    const res = await apiGet("/applications");
+    state.myApplications = res.applications || [];
+    renderMyApplications(state.myApplications);
+    return true;
+  } catch (err) {
+    state.myApplications = [];
+    renderMyApplications([]);
+    if (err.status === 401) {
+      clearAuthSession();
+      if (typeof updateAuthUI === "function") updateAuthUI();
+    } else {
+      showErrorBanner(friendlyError(err));
+    }
+    return false;
+  }
+}
+
+async function submitCustomerApplication() {
+  const form = document.getElementById("submit-customer-app-form");
+  if (!form) return;
+  clearFormErrors(form);
+
+  if (!state.authToken || !state.authUser) {
+    showToast("Please sign in to submit an application.", "error");
+    if (typeof openAuthModal === "function") openAuthModal("login");
+    return;
+  }
+
+  const limitRaw = (document.getElementById("cust-app-limit")?.value ?? "").trim();
+  const incomeRaw = (document.getElementById("cust-app-income")?.value ?? "").trim();
+  const notesRaw = (document.getElementById("cust-app-notes")?.value ?? "").trim();
+
+  let hasErr = false;
+  const limitVal = Number(limitRaw);
+  if (limitRaw === "" || !Number.isFinite(limitVal) || limitVal < 1000) {
+    setFieldError("cust-app-limit", "Requested credit limit must be at least ₹ 1,000.");
+    hasErr = true;
+  }
+  const incomeVal = Number(incomeRaw);
+  if (incomeRaw === "" || !Number.isFinite(incomeVal) || incomeVal < 0) {
+    setFieldError("cust-app-income", "Monthly income must be 0 or greater.");
+    hasErr = true;
+  }
+  if (notesRaw.length > 300) {
+    setFieldError("cust-app-notes", "Notes must be 300 characters or fewer.");
+    hasErr = true;
+  }
+  if (hasErr) return;
+
+  const formattedNotes = `Requested Limit: ₹${Math.round(limitVal).toLocaleString("en-IN")} | Monthly Income: ₹${Math.round(incomeVal).toLocaleString("en-IN")}${notesRaw ? ` — ${notesRaw}` : ""}`.slice(0, 500);
+
+  await withLoading("cust-app-submit-btn", "Submitting...", async () => {
+    try {
+      const res = await apiPost("/applications", { notes: formattedNotes });
+      hideErrorBanner();
+      const notesInput = document.getElementById("cust-app-notes");
+      if (notesInput) notesInput.value = "";
+      showToast(`Application ${res.application_id} submitted (${res.status}).`, "success");
+      trackEvent("customer_application_submitted", { status: res.status });
+      await loadMyApplications();
+    } catch (err) {
+      const msg = friendlyError(err);
+      showToast(msg, "error");
+      showErrorBanner(msg);
+    }
+  });
+}
+
 // ---------- Bulk Processing ----------
 function setStepper(stepNum) {
   document.querySelectorAll("#bulk-stepper .step").forEach((s) => {
@@ -162,50 +307,54 @@ async function runBulkPrediction(records, sourceName = "uploaded.csv") {
     showToast("No valid rows found in CSV.", "error");
     return;
   }
-  const runBtn = document.getElementById("run-bulk-btn");
-  if (runBtn) {
-    runBtn.disabled = true;
-    runBtn.textContent = "Scoring...";
+  if (!isEmployeeSession()) {
+    const msg = "Employee sign-in required to run batch predictions.";
+    document.getElementById("bulk-status-text").textContent = msg;
+    showToast(msg, "error");
+    if (typeof openAuthModal === "function") openAuthModal("employee");
+    return;
   }
+
   setStepper(2);
   document.getElementById("bulk-status-text").textContent = `Scoring ${records.length} rows with XGBoost...`;
 
-  try {
-    const preparedRecords = records.map(expandQuickRowIfNeeded);
-    const res = await apiPost("/predict/batch", { records: preparedRecords, source_name: sourceName });
-    const defList = (res.table_predicted_default || []).map((r, i) => normalizeApplicant(r, i));
-    const nonDefList = (res.table_predicted_non_default || []).map((r, i) => normalizeApplicant(r, defList.length + i));
-    state.applicants = [...defList, ...nonDefList];
-    state.bulkSelectedIds.clear();
-    state.bulkTab = "default";
-    document.querySelectorAll("[data-bulk-tab]").forEach((b) => {
-      b.classList.toggle("active", b.dataset.bulkTab === "default");
-    });
-    state.bulkPage = 1;
-    state.activeBulkId = state.applicants[0]?.customer_id || null;
+  await withLoading("run-bulk-btn", "Scoring...", async () => {
+    try {
+      const preparedRecords = records.map(expandQuickRowIfNeeded);
+      const res = await apiPost("/predict/batch", { records: preparedRecords, source_name: sourceName });
+      hideErrorBanner();
+      const defList = (res.table_predicted_default || []).map((r, i) => normalizeApplicant(r, i));
+      const nonDefList = (res.table_predicted_non_default || []).map((r, i) => normalizeApplicant(r, defList.length + i));
+      state.applicants = [...defList, ...nonDefList];
+      state.bulkSelectedIds.clear();
+      state.bulkTab = "default";
+      document.querySelectorAll("[data-bulk-tab]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.bulkTab === "default");
+      });
+      state.bulkPage = 1;
+      state.activeBulkId = state.applicants[0]?.customer_id || null;
 
-    document.getElementById("csv-file-name").textContent = sourceName;
-    document.getElementById("csv-file-meta").textContent = `${state.applicants.length} rows scored`;
-    const skippedMsg = res.skipped_count ? ` (${res.skipped_count} invalid rows skipped)` : "";
-    const imputedMsg = res.imputed_count ? ` · ${res.imputed_count} rows had null values — imputed with dataset defaults` : "";
-    document.getElementById("bulk-status-text").textContent = `Completed: ${defList.length} predicted default, ${nonDefList.length} no default${skippedMsg}${imputedMsg}.`;
+      document.getElementById("csv-file-name").textContent = sourceName;
+      document.getElementById("csv-file-meta").textContent = `${state.applicants.length} rows scored`;
+      const skippedMsg = res.skipped_count ? ` (${res.skipped_count} invalid rows skipped)` : "";
+      const imputedMsg = res.imputed_count ? ` · ${res.imputed_count} rows had null values — imputed with dataset defaults` : "";
+      document.getElementById("bulk-status-text").textContent = `Completed: ${defList.length} predicted default, ${nonDefList.length} no default${skippedMsg}${imputedMsg}.`;
 
-    setStepper(3);
-    renderBulkView();
-    renderDashboard();
-    showToast(`Scored ${state.applicants.length} applicants (${defList.length} default, ${nonDefList.length} no default)${skippedMsg}.`, res.skipped_count ? "info" : "success");
-    if (res.imputed_count) {
-      showToast(`⚠️ ${res.imputed_count} row(s) had null/missing values — imputed with dataset defaults before scoring.`, "info");
+      setStepper(3);
+      renderBulkView();
+      renderDashboard();
+      trackEvent("bulk_score", { total: state.applicants.length, defaults: defList.length });
+      showToast(`Scored ${state.applicants.length} applicants (${defList.length} default, ${nonDefList.length} no default)${skippedMsg}.`, res.skipped_count ? "info" : "success");
+      if (res.imputed_count) {
+        showToast(`⚠️ ${res.imputed_count} row(s) had null/missing values — imputed with dataset defaults before scoring.`, "info");
+      }
+    } catch (err) {
+      const msg = friendlyError(err);
+      document.getElementById("bulk-status-text").textContent = `Batch scoring failed: ${msg}`;
+      showToast(msg, "error");
+      showErrorBanner(msg);
     }
-  } catch (err) {
-    document.getElementById("bulk-status-text").textContent = `Batch scoring failed: ${err.message}`;
-    showToast(`Batch scoring failed: ${err.message}`, "error");
-  } finally {
-    if (runBtn) {
-      runBtn.disabled = false;
-      runBtn.textContent = "▶ Start Prediction";
-    }
-  }
+  });
 }
 
 function getBulkFilteredList() {
@@ -242,34 +391,51 @@ function renderBulkView() {
   const pageItems = list.slice(start, start + state.bulkPageSize);
 
   const tbody = document.querySelector("#bulk-table tbody");
-  tbody.innerHTML = pageItems.map((a) => {
-    const checked = state.bulkSelectedIds.has(a.customer_id) ? "checked" : "";
-    const activeRow = state.activeBulkId === a.customer_id ? "selected-row" : "";
-    return `<tr class="${activeRow}" data-id="${esc(a.customer_id)}">
-      <td><input type="checkbox" class="bulk-row-cb" data-id="${esc(a.customer_id)}" ${checked}></td>
-      <td>${esc(a.customer_id)}</td>
-      <td>${esc(a.customer_name)}</td>
-      <td><span class="pill ${riskPillClass(a.risk_classification)}">${a.score}</span></td>
-      <td>${fmtINR(a.due_amount)}</td>
-      <td>${esc(a.due_date)}</td>
-    </tr>`;
-  }).join("") || `<tr><td colspan="6" class="hint">No applicants in this category.</td></tr>`;
+  if (pageItems.length) {
+    tbody.innerHTML = pageItems.map((a) => {
+      const checked = state.bulkSelectedIds.has(a.customer_id) ? "checked" : "";
+      const activeRow = state.activeBulkId === a.customer_id ? "selected-row" : "";
+      return `<tr class="${activeRow}" data-id="${esc(a.customer_id)}">
+        <td><input type="checkbox" class="bulk-row-cb" data-id="${esc(a.customer_id)}" ${checked}></td>
+        <td>${esc(a.customer_id)}</td>
+        <td>${esc(a.customer_name)}</td>
+        <td><span class="pill ${riskPillClass(a.risk_classification)}">${a.score}</span></td>
+        <td>${fmtINR(a.due_amount)}</td>
+        <td>${esc(a.due_date)}</td>
+      </tr>`;
+    }).join("");
 
-  tbody.querySelectorAll("tr[data-id]").forEach((tr) => {
-    tr.addEventListener("click", (e) => {
-      if (e.target.type === "checkbox") return;
-      state.activeBulkId = tr.dataset.id;
-      renderBulkView();
+    tbody.querySelectorAll("tr[data-id]").forEach((tr) => {
+      tr.addEventListener("click", (e) => {
+        if (e.target.type === "checkbox") return;
+        state.activeBulkId = tr.dataset.id;
+        renderBulkView();
+      });
     });
-  });
 
-  tbody.querySelectorAll(".bulk-row-cb").forEach((cb) => {
-    cb.addEventListener("change", () => {
-      if (cb.checked) state.bulkSelectedIds.add(cb.dataset.id);
-      else state.bulkSelectedIds.delete(cb.dataset.id);
-      document.getElementById("bulk-target-selected").textContent = `Selected Applicants (${state.bulkSelectedIds.size})`;
+    tbody.querySelectorAll(".bulk-row-cb").forEach((cb) => {
+      cb.addEventListener("change", () => {
+        if (cb.checked) state.bulkSelectedIds.add(cb.dataset.id);
+        else state.bulkSelectedIds.delete(cb.dataset.id);
+        document.getElementById("bulk-target-selected").textContent = `Selected Applicants (${state.bulkSelectedIds.size})`;
+      });
     });
-  });
+  } else {
+    const emptyTitle = state.applicants.length
+      ? "No matching applicants in this category"
+      : (isEmployeeSession() ? "No batch results loaded" : "Employee sign-in required");
+    const emptyMsg = state.applicants.length
+      ? "Try switching tabs or clearing the search filter."
+      : (isEmployeeSession()
+        ? "Upload a CSV file or load the 15-row sample portfolio to run XGBoost scoring."
+        : "Sign in as an Employee to load sample CSV data and score applicant batches.");
+    tbody.innerHTML = `<tr><td colspan="6">${renderEmptyState({
+      title: emptyTitle,
+      message: emptyMsg,
+      actionLabel: isEmployeeSession() ? "Load Sample CSV" : "Employee Sign-In",
+      actionAttr: isEmployeeSession() ? 'data-empty-action="load-sample"' : 'data-open-auth="employee"',
+    })}</td></tr>`;
+  }
 
   // Windowed Pagination (prevents 2000+ DOM buttons on 10k-row CSVs)
   const pagEl = document.getElementById("bulk-pagination");
@@ -323,7 +489,10 @@ function resetBulkDetailPanel() {
   document.getElementById("bd-date").textContent = "--";
   document.getElementById("bd-prob").textContent = "--";
   document.getElementById("bd-limit-action").textContent = "--";
-  document.querySelector("#bulk-tx-table tbody").innerHTML = "";
+  document.querySelector("#bulk-tx-table tbody").innerHTML = `<tr><td colspan="4">${renderEmptyState({
+    title: "No applicant selected",
+    message: "Select any scored applicant row to inspect their 6-month payment history.",
+  })}</td></tr>`;
 }
 
 function renderBulkDetailPanel(a) {
@@ -371,27 +540,39 @@ function renderDirectory() {
   });
 
   const tbody = document.querySelector("#dir-table tbody");
-  tbody.innerHTML = rows.map((a) => `
-    <tr>
-      <td>${esc(a.customer_id)}</td>
-      <td>${esc(a.customer_name)}</td>
-      <td>${esc(a.email || "—")}</td>
-      <td><strong>${a.score}</strong></td>
-      <td>${(a.default_probability * 100).toFixed(1)}%</td>
-      <td><span class="pill ${riskPillClass(a.risk_classification)}">${esc(a.risk_classification)}</span></td>
-      <td>
-        <button class="btn ghost small" data-assess="${esc(a.email || a.customer_id)}">Assess</button>
-      </td>
-    </tr>
-  `).join("") || `<tr><td colspan="7" class="hint">No matching applicants.</td></tr>`;
+  if (rows.length) {
+    tbody.innerHTML = rows.map((a) => `
+      <tr>
+        <td>${esc(a.customer_id)}</td>
+        <td>${esc(a.customer_name)}</td>
+        <td>${esc(a.email || "—")}</td>
+        <td><strong>${a.score}</strong></td>
+        <td>${(a.default_probability * 100).toFixed(1)}%</td>
+        <td><span class="pill ${riskPillClass(a.risk_classification)}">${esc(a.risk_classification)}</span></td>
+        <td>
+          <button class="btn ghost small" data-assess="${esc(a.email || a.customer_id)}">Assess</button>
+        </td>
+      </tr>
+    `).join("");
 
-  tbody.querySelectorAll("[data-assess]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.getElementById("single-id-input").value = btn.dataset.assess;
-      switchView("single");
-      loadSingleById(btn.dataset.assess);
+    tbody.querySelectorAll("[data-assess]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.getElementById("single-id-input").value = btn.dataset.assess;
+        switchView("single");
+        loadSingleById(btn.dataset.assess);
+      });
     });
-  });
+  } else {
+    const hasApps = state.applicants.length > 0;
+    tbody.innerHTML = `<tr><td colspan="7">${renderEmptyState({
+      title: hasApps ? "No applicants match your filters" : (isEmployeeSession() ? "Applicants directory is empty" : "Employee sign-in required"),
+      message: hasApps
+        ? "Reset your search query or risk filter to view loaded applicants."
+        : (isEmployeeSession() ? "Load sample data or score a batch CSV to populate the directory." : "Sign in as an Employee to view the applicants directory."),
+      actionLabel: hasApps ? "Clear Filters" : (isEmployeeSession() ? "Load Sample CSV" : "Employee Sign-In"),
+      actionAttr: hasApps ? 'data-empty-action="clear-dir-filters"' : (isEmployeeSession() ? 'data-empty-action="load-sample"' : 'data-open-auth="employee"'),
+    })}</td></tr>`;
+  }
 }
 
 // ---------- Automated Emails ----------
@@ -429,26 +610,37 @@ function renderEmailView() {
   }
 
   const tbody = document.querySelector("#email-applicants-table tbody");
-  tbody.innerHTML = rows.map((a) => {
-    const checked = state.emailSelectedIds.has(a.customer_id) ? "checked" : "";
-    return `<tr>
-      <td><input type="checkbox" class="email-row-cb" data-id="${esc(a.customer_id)}" ${checked}></td>
-      <td>${esc(a.customer_id)}</td>
-      <td>${esc(a.customer_name)}</td>
-      <td>${fmtINR(a.due_amount)}</td>
-      <td>${esc(a.due_date)}</td>
-      <td><span class="pill ${riskPillClass(a.risk_classification)}">${esc(a.risk_classification)}</span></td>
-    </tr>`;
-  }).join("") || `<tr><td colspan="6" class="hint">No applicants with valid email addresses.</td></tr>`;
+  if (rows.length) {
+    tbody.innerHTML = rows.map((a) => {
+      const checked = state.emailSelectedIds.has(a.customer_id) ? "checked" : "";
+      return `<tr>
+        <td><input type="checkbox" class="email-row-cb" data-id="${esc(a.customer_id)}" ${checked}></td>
+        <td>${esc(a.customer_id)}</td>
+        <td>${esc(a.customer_name)}</td>
+        <td>${fmtINR(a.due_amount)}</td>
+        <td>${esc(a.due_date)}</td>
+        <td><span class="pill ${riskPillClass(a.risk_classification)}">${esc(a.risk_classification)}</span></td>
+      </tr>`;
+    }).join("");
 
-  tbody.querySelectorAll(".email-row-cb").forEach((cb) => {
-    cb.addEventListener("change", () => {
-      if (cb.checked) state.emailSelectedIds.add(cb.dataset.id);
-      else state.emailSelectedIds.delete(cb.dataset.id);
-      document.getElementById("ep-target-selected").textContent = `Selected (${state.emailSelectedIds.size})`;
-      renderEmailPreview();
+    tbody.querySelectorAll(".email-row-cb").forEach((cb) => {
+      cb.addEventListener("change", () => {
+        if (cb.checked) state.emailSelectedIds.add(cb.dataset.id);
+        else state.emailSelectedIds.delete(cb.dataset.id);
+        document.getElementById("ep-target-selected").textContent = `Selected (${state.emailSelectedIds.size})`;
+        renderEmailPreview();
+      });
     });
-  });
+  } else {
+    tbody.innerHTML = `<tr><td colspan="6">${renderEmptyState({
+      title: isEmployeeSession() ? "No eligible email recipients" : "Employee sign-in required",
+      message: isEmployeeSession()
+        ? "Load sample applicants or upload a CSV containing valid email addresses."
+        : "Sign in as an Employee to manage automated workflow notifications.",
+      actionLabel: isEmployeeSession() ? "Load Sample CSV" : "Employee Sign-In",
+      actionAttr: isEmployeeSession() ? 'data-empty-action="load-sample"' : 'data-open-auth="employee"',
+    })}</td></tr>`;
+  }
 
   renderEmailPreview();
   renderEmailLogs();
@@ -497,85 +689,136 @@ function renderEmailPreview() {
 
 function renderEmailLogs() {
   const tbody = document.querySelector("#email-log-table tbody");
-  tbody.innerHTML = state.emailLogs.map((log) => `
-    <tr>
-      <td>${esc(String(log.created_at || "").slice(0, 19).replace("T", " "))}</td>
-      <td>${esc(log.recipient || "—")}</td>
-      <td>${esc(log.event_type || "—")}</td>
-      <td>${esc(log.message || "")}</td>
-      <td><span class="pill ${log.success ? "green" : "red"}">${esc(log.status || (log.success ? "sent" : "failed"))}</span></td>
-    </tr>
-  `).join("") || `<tr><td colspan="5" class="hint">No emails sent yet.</td></tr>`;
+  if (!tbody) return;
+  if (state.emailLogs.length) {
+    tbody.innerHTML = state.emailLogs.map((log) => `
+      <tr>
+        <td>${esc(String(log.created_at || "").slice(0, 19).replace("T", " "))}</td>
+        <td>${esc(log.recipient || "—")}</td>
+        <td>${esc(log.event_type || "—")}</td>
+        <td>${esc(log.message || "")}</td>
+        <td><span class="pill ${log.success ? "green" : "red"}">${esc(log.status || (log.success ? "sent" : "failed"))}</span></td>
+      </tr>
+    `).join("");
+  } else {
+    tbody.innerHTML = `<tr><td colspan="5">${renderEmptyState({
+      title: isEmployeeSession() ? "No email logs recorded yet" : "Employee sign-in required",
+      message: isEmployeeSession()
+        ? "Sent, suppressed, and delivery-status logs will appear here once notifications are dispatched."
+        : "Sign in as an Employee to inspect automated email delivery logs.",
+      actionLabel: isEmployeeSession() ? "" : "Employee Sign-In",
+      actionAttr: isEmployeeSession() ? "" : 'data-open-auth="employee"',
+    })}</td></tr>`;
+  }
 }
 
-async function sendBatchEmails(targets, eventType, feedbackId) {
+async function sendBatchEmails(targets, eventType, feedbackId, triggerBtnId = null) {
   const fb = document.getElementById(feedbackId);
-  if (!state.employeeKey) {
-    fb.textContent = "Please set your Employee API Key in Settings first (must match EMPLOYEE_API_KEY in .env).";
+  if (!isEmployeeSession()) {
+    const msg = "Please sign in as an Employee first to send workflow emails.";
+    if (fb) fb.textContent = msg;
+    showToast(msg, "error");
+    if (typeof openAuthModal === "function") openAuthModal("employee");
     return;
   }
   const withEmail = targets.filter((a) => a.email && a.email.includes("@"));
   if (!withEmail.length) {
-    fb.textContent = "No selected applicants have a valid email address.";
+    if (fb) fb.textContent = "No selected applicants have a valid email address.";
+    showToast("No selected applicants have a valid email address.", "error");
     return;
   }
 
-  fb.textContent = `Sending ${withEmail.length} email(s)...`;
-  let sent = 0;
-  let suppressed = 0;
-  let failed = 0;
-  let lastErr = "";
-  for (const a of withEmail) {
-    try {
-      const payload = {
-        event_type: eventType,
-        application_id: a.application_id,
-        customer_name: a.customer_name,
-        risk_classification: a.risk_classification,
-        missing_documents: ["Proof of identity", "Recent income verification"],
-      };
-      if (eventType !== "high_risk_review") {
-        payload.recipient_email = a.email;
+  const runSend = async () => {
+    if (fb) fb.textContent = `Sending ${withEmail.length} email(s)...`;
+    let sent = 0;
+    let suppressed = 0;
+    let failed = 0;
+    let lastErr = "";
+    for (const a of withEmail) {
+      try {
+        const payload = {
+          event_type: eventType,
+          application_id: a.application_id,
+          customer_name: a.customer_name,
+          risk_classification: a.risk_classification,
+          missing_documents: ["Proof of identity", "Recent income verification"],
+        };
+        if (eventType !== "high_risk_review") {
+          payload.recipient_email = a.email;
+        }
+        const res = await apiPost("/notifications/send", payload);
+        if (res.success) sent++;
+        else if (res.status === "suppressed") suppressed++;
+        else { failed++; lastErr = res.message || "Delivery failed"; }
+      } catch (err) {
+        failed++;
+        lastErr = friendlyError(err);
       }
-      const res = await apiPost("/notifications/send", payload, { "X-Employee-Key": state.employeeKey });
-      if (res.success) sent++;
-      else if (res.status === "suppressed") suppressed++;
-      else { failed++; lastErr = res.message || "Delivery failed"; }
-    } catch (err) {
-      failed++;
-      lastErr = err.message;
     }
+    setStepper(4);
+    const summary = sent === 0 && suppressed === 0 && lastErr
+      ? `Error: ${lastErr}`
+      : `Done: ${sent} sent, ${suppressed} already sent (suppressed), ${failed} failed.`;
+    if (fb) fb.textContent = summary;
+    showToast(summary, sent > 0 ? "success" : (suppressed > 0 && failed === 0 ? "info" : "error"));
+    trackEvent("batch_email_sent", { event_type: eventType, sent, suppressed, failed });
+    await loadEmailLogs();
+    renderEmailView();
+  };
+
+  if (triggerBtnId) {
+    await withLoading(triggerBtnId, "Sending...", runSend);
+  } else {
+    await runSend();
   }
-  setStepper(4);
-  const summary = sent === 0 && suppressed === 0 && lastErr
-    ? `Error: ${lastErr}`
-    : `Done: ${sent} sent, ${suppressed} already sent (suppressed), ${failed} failed.`;
-  fb.textContent = summary;
-  showToast(summary, sent > 0 ? "success" : (suppressed > 0 && failed === 0 ? "info" : "error"));
-  await loadEmailLogs();
-  renderEmailView();
 }
 
 async function loadEmailLogs() {
-  if (!state.employeeKey) return false;
+  if (!isEmployeeSession()) {
+    state.emailLogs = [];
+    return false;
+  }
   try {
-    const res = await apiGet("/email/logs?limit=30", { "X-Employee-Key": state.employeeKey });
+    const res = await apiGet("/email/logs?limit=30");
     state.emailLogs = res.logs || [];
     return true;
-  } catch (_) {
+  } catch (err) {
+    state.emailLogs = [];
+    if (err.status === 401) {
+      clearAuthSession();
+      if (typeof updateAuthUI === "function") updateAuthUI();
+    } else {
+      showErrorBanner(friendlyError(err));
+    }
     return false;
   }
 }
 
 // ---------- Reports ----------
 async function loadReports() {
-  const costIds = ["cost-fn", "cost-fp", "cost-tp", "cost-tn"];
-  const costVals = costIds.map((id) => {
+  const reportsView = document.getElementById("view-reports");
+  if (reportsView) clearFormErrors(reportsView);
+
+  const costFields = [
+    ["cost-fn", "False Negative (FN)"],
+    ["cost-fp", "False Positive (FP)"],
+    ["cost-tp", "True Positive (TP)"],
+    ["cost-tn", "True Negative (TN)"],
+  ];
+  const costVals = [];
+  let hasErr = false;
+  for (const [id, label] of costFields) {
     const raw = (document.getElementById(id)?.value ?? "").trim();
-    return raw === "" ? NaN : Number(raw);
-  });
-  if (costVals.some((v) => !Number.isFinite(v) || v < 0)) {
-    showToast("Cost matrix values must be valid non-negative numbers.", "error");
+    const num = raw === "" ? NaN : Number(raw);
+    if (!Number.isFinite(num) || num < 0) {
+      setFieldError(id, `${label} must be a valid non-negative number.`);
+      hasErr = true;
+    } else {
+      costVals.push(num);
+    }
+  }
+  if (hasErr) {
+    showToast("Please correct the highlighted cost matrix values.", "error");
     return;
   }
   const [fn, fp, tp, tn] = costVals;
@@ -588,12 +831,13 @@ async function loadReports() {
       apiGet("/pr-curves"),
       apiGet("/rules"),
     ]);
+    hideErrorBanner();
 
     const rows = comp.models || [];
     const lowest = rows.length ? Math.min(...rows.map((r) => r.at_best.total_cost)) : 0;
     document.getElementById("compare-table").innerHTML =
       `<thead><tr><th>Model</th><th>ROC-AUC</th><th>PR-AUC</th><th>Threshold</th><th>Recall</th><th>Precision</th><th>Cost @ Best</th><th>Saving</th></tr></thead><tbody>` +
-      rows.map((r) => `
+      (rows.map((r) => `
         <tr class="${r.at_best.total_cost === lowest ? "selected-row" : ""}">
           <td><strong>${esc(r.label)}</strong></td>
           <td>${r.roc_auc.toFixed(3)}</td>
@@ -604,7 +848,7 @@ async function loadReports() {
           <td>${Math.round(r.at_best.total_cost).toLocaleString()}</td>
           <td><span class="pill green">${r.saving_pct}%</span></td>
         </tr>
-      `).join("") + `</tbody>`;
+      `).join("") || `<tr><td colspan="8">${renderEmptyState({ title: "No model comparison metrics available" })}</td></tr>`) + `</tbody>`;
 
     if (comp.baselines) {
       document.getElementById("baselines").textContent =
@@ -656,12 +900,14 @@ async function loadReports() {
     document.getElementById("policy-text").textContent = rules.policy || "";
     document.getElementById("tree-rules-table").innerHTML =
       `<thead><tr><th>Rule</th><th>Samples</th><th>Default Rate</th></tr></thead><tbody>` +
-      (rules.tree_rules || []).slice(0, 8).map((r) => `
+      ((rules.tree_rules || []).slice(0, 8).map((r) => `
         <tr><td>${esc(r.rule)}</td><td>${r.samples}</td><td>${(r.default_rate * 100).toFixed(1)}%</td></tr>
-      `).join("") + `</tbody>`;
+      `).join("") || `<tr><td colspan="3">${renderEmptyState({ title: "No decision tree rules available" })}</td></tr>`) + `</tbody>`;
+    trackEvent("reports_loaded");
   } catch (err) {
-    console.error("Failed to load reports:", err);
-    showToast(`Failed to load model reports: ${err.message}`, "error");
+    const msg = friendlyError(err);
+    showToast(msg, "error");
+    showErrorBanner(msg);
   }
 }
 
@@ -679,13 +925,19 @@ async function refreshHealth() {
     document.getElementById("dash-db-status").textContent =
       `MySQL: ${h.mysql_connected ? "Connected" : "Fallback"} · SMTP: ${em.configured ? "Ready" : "Not configured"}`;
   } catch (err) {
+    const msg = friendlyError(err);
     document.getElementById("dash-system-status").textContent = "Offline";
-    document.getElementById("set-api-status").textContent = err.message;
+    document.getElementById("set-api-status").textContent = msg;
+    showErrorBanner(msg);
   }
 }
 
 async function loadLatestOrDemoApplicants() {
-  if (!state.employeeKey) return;
+  if (!isEmployeeSession()) {
+    state.applicants = [];
+    state.activeBulkId = null;
+    return false;
+  }
   try {
     const res = await apiGet("/predict/batch/latest");
     if (res.records && res.records.length > 0) {
@@ -696,13 +948,36 @@ async function loadLatestOrDemoApplicants() {
       if (fileNameEl) fileNameEl.textContent = res.source_name || "uploaded.csv";
       if (fileMetaEl) fileMetaEl.textContent = `${state.applicants.length} rows scored`;
       setStepper(3);
-      return;
+      return true;
     }
-  } catch (_) {}
+  } catch (err) {
+    if (err.status === 401) {
+      clearAuthSession();
+      if (typeof updateAuthUI === "function") updateAuthUI();
+      return false;
+    }
+    if (err.status && err.status !== 404) {
+      showErrorBanner(friendlyError(err));
+    }
+  }
   try {
     const res = await apiGet("/demo-applicants?limit=5");
     state.applicants = (res.records || []).map((r, i) => normalizeApplicant(r, i));
     state.activeBulkId = state.applicants[0]?.customer_id || null;
-  } catch (_) {}
+    const fileNameEl = document.getElementById("csv-file-name");
+    const fileMetaEl = document.getElementById("csv-file-meta");
+    if (fileNameEl) fileNameEl.textContent = "sample_applications_with_emails.csv (demo)";
+    if (fileMetaEl) fileMetaEl.textContent = `${state.applicants.length} demo rows loaded`;
+    return true;
+  } catch (err) {
+    state.applicants = [];
+    state.activeBulkId = null;
+    if (err.status === 401) {
+      clearAuthSession();
+      if (typeof updateAuthUI === "function") updateAuthUI();
+    } else {
+      showErrorBanner(friendlyError(err));
+    }
+    return false;
+  }
 }
-

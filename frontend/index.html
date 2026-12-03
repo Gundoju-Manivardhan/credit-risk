@@ -12,6 +12,7 @@
 </head>
 <body>
   <div class="app-shell">
+    <div class="sidebar-backdrop hidden" id="sidebar-backdrop" aria-hidden="true"></div>
     <!-- Sidebar -->
     <aside class="sidebar">
       <div class="brand">
@@ -31,10 +32,11 @@
             <path d="M11.5 16L18 11.5L22.5 14L29 8.5" stroke="#fde68a" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
         </div>
-        <div>
+        <div class="brand-copy">
           <div class="brand-name">ABHAYA</div>
           <div class="brand-sub">Risk Intelligence Portal</div>
         </div>
+        <button type="button" class="icon-btn sidebar-close-btn" id="sidebar-close-btn" aria-label="Close navigation">&times;</button>
       </div>
 
       <nav class="nav" id="sidebar-nav">
@@ -80,6 +82,11 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
           <span>Logout</span>
         </button>
+        <div class="sidebar-legal-links">
+          <a href="/privacy.html">Privacy Policy</a>
+          <span aria-hidden="true">&middot;</span>
+          <a href="/terms.html">Terms of Service</a>
+        </div>
       </div>
     </aside>
 
@@ -101,14 +108,22 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
             <span class="notif-dot" id="notif-count">0</span>
           </button>
-          <div class="user-pill" id="employee-pill" role="button" tabindex="0" title="Configure Employee API Key in Settings">
-            <span class="avatar">E</span>
-            <span id="employee-label">Employee</span>
+          <button type="button" class="btn outline small" id="topbar-auth-btn">Sign In</button>
+          <div class="user-pill" id="employee-pill" role="button" tabindex="0" title="Account &amp; Session Settings">
+            <span class="avatar" id="employee-avatar">G</span>
+            <span id="employee-label">Guest</span>
           </div>
         </div>
       </header>
 
       <main class="content">
+        <div class="error-banner hidden" id="global-error-banner" role="alert">
+          <div class="error-banner-body">
+            <strong>Attention:</strong>
+            <span id="global-error-text"></span>
+          </div>
+          <button type="button" class="icon-clear" id="global-error-dismiss" aria-label="Dismiss error">&times;</button>
+        </div>
         <!-- VIEW 1: DASHBOARD -->
         <section class="view active" id="view-dashboard">
           <div class="kpi-grid">
@@ -209,6 +224,44 @@
                 </table>
               </div>
               <div class="hint small-top" id="dash-db-status">MySQL &amp; Email service</div>
+            </div>
+          </div>
+
+          <!-- Customer Row-Level Security Applications Section -->
+          <div class="card hidden" id="my-applications-card">
+            <div class="card-header">
+              <div>
+                <h3>My Credit Applications</h3>
+                <span class="hint">Private to your account (Row-Level Security enforced)</span>
+              </div>
+              <span class="pill muted" id="my-applications-count">0 Applications</span>
+            </div>
+            <form id="submit-customer-app-form" class="customer-app-form" novalidate>
+              <div class="raw-23-grid">
+                <label>
+                  Requested Credit Limit (₹)
+                  <input type="number" id="cust-app-limit" class="input compact" min="1000" value="50000" required>
+                </label>
+                <label>
+                  Monthly Income (₹)
+                  <input type="number" id="cust-app-income" class="input compact" min="0" value="45000" required>
+                </label>
+                <label class="span-2">
+                  Application Notes
+                  <input type="text" id="cust-app-notes" class="input compact" maxlength="300" placeholder="Purpose or supporting notes (optional)">
+                </label>
+              </div>
+              <div class="customer-app-actions">
+                <button type="submit" class="btn gold small" id="cust-app-submit-btn">Submit Application</button>
+              </div>
+            </form>
+            <div class="table-wrap" style="margin-top:12px;">
+              <table class="data-table" id="my-applications-table">
+                <thead>
+                  <tr><th>Application ID</th><th>Status</th><th>Credit Limit</th><th>Created</th><th>Notes</th></tr>
+                </thead>
+                <tbody></tbody>
+              </table>
             </div>
           </div>
         </section>
@@ -872,16 +925,32 @@
         <section class="view" id="view-settings">
           <div class="grid-2-equal">
             <div class="card">
-              <div class="card-title-icon">Employee Authorization</div>
-              <p class="hint">Set your `X-Employee-Key` (must match `EMPLOYEE_API_KEY` in `.env`) to authorize sending automated emails.</p>
-              <label class="muted-label" for="settings-emp-key">Employee API Key</label>
+              <div class="card-title-icon">Account &amp; Verification</div>
+              <div class="kv-list" id="settings-account-kv">
+                <div class="kv-row"><span>Signed In As</span><strong id="account-email-display">Not signed in</strong></div>
+                <div class="kv-row"><span>Email Status</span><span class="pill muted" id="account-verified-badge">Guest</span></div>
+              </div>
+              <div class="settings-btn-row" style="margin-top:12px;">
+                <button type="button" class="btn gold small" id="open-verify-modal-btn">Verify Email</button>
+                <button type="button" class="btn outline small" id="resend-verify-btn">Resend Verification Code</button>
+                <button type="button" class="btn ghost small" id="launch-onboarding-btn">Launch Onboarding Tour</button>
+              </div>
+              <div class="hint status-line" id="settings-verify-msg"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-title-icon">Employee Session Authorization</div>
+              <p class="hint">Enter your one-time employee passcode to exchange for a short-lived Bearer session token (never stored as a raw key in the browser).</p>
+              <label class="muted-label" for="settings-emp-key">Employee Passcode</label>
               <div class="action-row">
-                <input type="password" id="settings-emp-key" class="input" placeholder="Enter X-Employee-Key">
-                <button class="btn gold" id="save-emp-key-btn">Save Key</button>
+                <input type="password" id="settings-emp-key" class="input" autocomplete="off" placeholder="Enter Employee Passcode">
+                <button class="btn gold" id="save-emp-key-btn">Sign In</button>
               </div>
               <div class="hint status-line" id="settings-key-msg"></div>
             </div>
+          </div>
 
+          <div class="grid-2-equal">
             <div class="card">
               <div class="card-title-icon">Backend, MySQL &amp; SMTP Health</div>
               <div class="kv-list" id="settings-health-kv">
@@ -893,9 +962,173 @@
               </div>
               <button class="btn outline small" id="refresh-health-btn" style="margin-top:12px;">Refresh Status</button>
             </div>
+
+            <div class="card danger-card">
+              <div class="card-title-icon">Danger Zone &amp; Legal</div>
+              <p class="hint">Permanently delete your account, revoke active sessions, and remove or anonymize personal application data. This action cannot be undone.</p>
+              <div class="settings-btn-row" style="margin-top:12px;">
+                <button type="button" class="btn danger small" id="delete-account-btn">Delete Account</button>
+                <a class="btn ghost small" href="/privacy.html">Privacy Policy</a>
+                <a class="btn ghost small" href="/terms.html">Terms of Service</a>
+              </div>
+            </div>
           </div>
         </section>
       </main>
+    </div>
+  </div>
+
+  <!-- Auth Modal -->
+  <div class="modal-backdrop hidden" id="auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+    <div class="modal-dialog">
+      <div class="modal-head">
+        <div>
+          <h2 id="auth-modal-title">Account Access</h2>
+          <p class="hint">Sign in, create an account, verify email, or reset password</p>
+        </div>
+        <button type="button" class="icon-clear" id="auth-close-btn" aria-label="Close authentication modal">&times;</button>
+      </div>
+
+      <div class="modal-tabs" role="tablist">
+        <button type="button" class="tab-btn active" data-auth-tab="login">Sign In</button>
+        <button type="button" class="tab-btn" data-auth-tab="register">Create Account</button>
+        <button type="button" class="tab-btn" data-auth-tab="employee">Employee Sign-In</button>
+        <button type="button" class="tab-btn" data-auth-tab="forgot">Forgot Password</button>
+        <button type="button" class="tab-btn" data-auth-tab="reset">Reset Password</button>
+        <button type="button" class="tab-btn" data-auth-tab="verify">Verify Email</button>
+      </div>
+
+      <form id="auth-login-form" class="modal-form" data-auth-panel="login" novalidate>
+        <label>Email Address
+          <input type="email" id="auth-login-email" class="input" autocomplete="email" placeholder="you@example.com" required>
+        </label>
+        <label>Password
+          <input type="password" id="auth-login-password" class="input" autocomplete="current-password" placeholder="Enter your password" required>
+        </label>
+        <div class="modal-actions">
+          <button type="submit" class="btn gold" id="auth-login-submit">Sign In</button>
+          <button type="button" class="link-btn" data-auth-jump="forgot">Forgot password?</button>
+        </div>
+        <div class="hint status-line" id="auth-login-status"></div>
+      </form>
+
+      <form id="auth-register-form" class="modal-form hidden" data-auth-panel="register" novalidate>
+        <label>Full Name
+          <input type="text" id="auth-reg-name" class="input" autocomplete="name" placeholder="Aarav Verma" required>
+        </label>
+        <label>Email Address
+          <input type="email" id="auth-reg-email" class="input" autocomplete="email" placeholder="you@example.com" required>
+        </label>
+        <label>Password (min. 6 characters)
+          <input type="password" id="auth-reg-password" class="input" autocomplete="new-password" minlength="6" placeholder="Create a strong password" required>
+        </label>
+        <p class="hint">By creating an account, you agree to our <a href="/terms.html">Terms of Service</a> and <a href="/privacy.html">Privacy Policy</a>.</p>
+        <div class="modal-actions">
+          <button type="submit" class="btn gold" id="auth-reg-submit">Create Account</button>
+        </div>
+        <div class="hint status-line" id="auth-reg-status"></div>
+      </form>
+
+      <form id="auth-employee-form" class="modal-form hidden" data-auth-panel="employee" novalidate>
+        <label>Employee Passcode
+          <input type="password" id="auth-emp-passcode" class="input" autocomplete="off" placeholder="Enter one-time employee passcode" required>
+        </label>
+        <p class="hint">Passcode is exchanged once for a short-lived Bearer session token on the server.</p>
+        <div class="modal-actions">
+          <button type="submit" class="btn gold" id="auth-emp-submit">Start Employee Session</button>
+        </div>
+        <div class="hint status-line" id="auth-emp-status"></div>
+      </form>
+
+      <form id="auth-forgot-form" class="modal-form hidden" data-auth-panel="forgot" novalidate>
+        <label>Account Email
+          <input type="email" id="auth-forgot-email" class="input" autocomplete="email" placeholder="you@example.com" required>
+        </label>
+        <p class="hint">We will send a 15-minute single-use password reset code if an account exists. If email delivery is not configured on the server, contact your administrator.</p>
+        <div class="modal-actions">
+          <button type="submit" class="btn gold" id="auth-forgot-submit">Send Reset Code</button>
+          <button type="button" class="link-btn" data-auth-jump="reset">Already have a code?</button>
+        </div>
+        <div class="hint status-line" id="auth-forgot-status"></div>
+      </form>
+
+      <form id="auth-reset-form" class="modal-form hidden" data-auth-panel="reset" novalidate>
+        <label>Account Email
+          <input type="email" id="auth-reset-email" class="input" autocomplete="email" placeholder="you@example.com" required>
+        </label>
+        <label>Reset Code / Token
+          <input type="text" id="auth-reset-token" class="input" autocomplete="one-time-code" placeholder="Paste reset code" required>
+        </label>
+        <label>New Password (min. 6 characters)
+          <input type="password" id="auth-reset-password" class="input" autocomplete="new-password" minlength="6" placeholder="Enter new password" required>
+        </label>
+        <div class="modal-actions">
+          <button type="submit" class="btn gold" id="auth-reset-submit">Update Password</button>
+        </div>
+        <div class="hint status-line" id="auth-reset-status"></div>
+      </form>
+
+      <form id="auth-verify-form" class="modal-form hidden" data-auth-panel="verify" novalidate>
+        <label>Account Email
+          <input type="email" id="auth-verify-email" class="input" autocomplete="email" placeholder="you@example.com" required>
+        </label>
+        <label>Verification Code / Token
+          <input type="text" id="auth-verify-token" class="input" autocomplete="one-time-code" placeholder="Paste verification code" required>
+        </label>
+        <div class="modal-actions">
+          <button type="submit" class="btn gold" id="auth-verify-submit">Verify Email</button>
+          <button type="button" class="btn outline small" id="auth-verify-resend-btn">Resend Code</button>
+        </div>
+        <div class="hint status-line" id="auth-verify-status"></div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 3-Step Onboarding Modal -->
+  <div class="modal-backdrop hidden" id="onboarding-modal" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
+    <div class="modal-dialog">
+      <div class="modal-head">
+        <div>
+          <span class="pill muted" id="onboarding-step-indicator">Step 1 of 3</span>
+          <h2 id="onboarding-title" style="margin-top:6px;">Welcome to Abhaya Risk Portal</h2>
+        </div>
+      </div>
+      <div id="onboarding-body" class="onboarding-body">
+        <p>Explore cost-sensitive credit default intelligence, TreeSHAP explanations, and automated underwriting workflows.</p>
+      </div>
+      <div class="modal-actions onboarding-actions">
+        <button type="button" class="btn ghost small" id="onboarding-skip-btn">Skip Tour</button>
+        <div class="onboarding-nav-btns">
+          <button type="button" class="btn outline small" id="onboarding-prev-btn">Back</button>
+          <button type="button" class="btn gold small" id="onboarding-next-btn">Next</button>
+          <button type="button" class="btn gold small hidden" id="onboarding-finish-btn">Finish</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Delete Account Confirmation Modal -->
+  <div class="modal-backdrop hidden" id="delete-account-modal" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
+    <div class="modal-dialog">
+      <div class="modal-head">
+        <div>
+          <h2 id="delete-modal-title">Permanently Delete Account</h2>
+          <p class="hint">This will delete your account, revoke all active sessions, and remove or anonymize your application records.</p>
+        </div>
+        <button type="button" class="icon-clear" id="cancel-delete-account-btn" aria-label="Cancel account deletion">&times;</button>
+      </div>
+      <form id="delete-account-form" class="modal-form" novalidate>
+        <label>Type <strong>DELETE</strong> to confirm
+          <input type="text" id="delete-confirm-input" class="input" autocomplete="off" placeholder="DELETE" required>
+        </label>
+        <label>Current Password
+          <input type="password" id="delete-password-input" class="input" autocomplete="current-password" placeholder="Enter your current password" required>
+        </label>
+        <div class="modal-actions">
+          <button type="submit" class="btn danger" id="confirm-delete-account-btn">Permanently Delete</button>
+        </div>
+        <div class="hint status-line" id="delete-account-status"></div>
+      </form>
     </div>
   </div>
 

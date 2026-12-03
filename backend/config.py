@@ -79,3 +79,20 @@ EMPLOYEE_REVIEW_EMAIL = os.getenv("EMPLOYEE_REVIEW_EMAIL", "").strip() or EMAIL_
 # Authentication & Employee Authorization
 AUTH_SECRET = os.getenv("AUTH_SECRET", "") or secrets.token_hex(32)
 EMPLOYEE_API_KEY = os.getenv("EMPLOYEE_API_KEY", "").strip()
+
+# Application Environment & Rate Limiting
+APP_ENV = os.getenv("APP_ENV", "production").strip() or "production"
+RATE_LIMIT_ENABLED = os.getenv("RATE_LIMIT_ENABLED", "true").strip().lower() in ("1", "true", "yes")
+RATE_LIMIT_AUTH_MAX = int(os.getenv("RATE_LIMIT_AUTH_MAX", "10"))
+RATE_LIMIT_API_MAX = int(os.getenv("RATE_LIMIT_API_MAX", "120"))
+RATE_LIMIT_WINDOW_SEC = int(os.getenv("RATE_LIMIT_WINDOW_SEC", "60"))
+TRUST_PROXY_HEADERS = os.getenv("TRUST_PROXY_HEADERS", "false").strip().lower() in ("1", "true", "yes")
+
+# Database Backups
+BACKUP_DIR = os.getenv("BACKUP_DIR", str(BASE_DIR / "backups")).strip() or str(BASE_DIR / "backups")
+BACKUP_RETENTION_COUNT = int(os.getenv("BACKUP_RETENTION_COUNT", "7"))
+
+# Observability & Analytics (optional; degrade gracefully when empty)
+SENTRY_DSN = os.getenv("SENTRY_DSN", "").strip()
+ANALYTICS_ENDPOINT = os.getenv("ANALYTICS_ENDPOINT", "").strip()
+GA_MEASUREMENT_ID = os.getenv("GA_MEASUREMENT_ID", "").strip()
